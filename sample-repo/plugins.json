@@ -1,0 +1,21 @@
+[
+  {
+    "id": "internet-archive",
+    "name": "Internet Archive",
+    "internalName": "internet-archive",
+    "version": 1,
+    "description": "Browse and stream public-domain classic movies, cartoons, and documentaries from the Internet Archive. No API key is needed.",
+    "authors": [
+      "StreamCore Community"
+    ],
+    "tvTypes": [
+      "Movie",
+      "TvSeries",
+      "Documentary"
+    ],
+    "iconUrl": "https://archive.org/favicon.ico",
+    "language": "en",
+    "baseUrl": "https://archive.org",
+    "scriptUrl": "https://raw.githubusercontent.com/ialex4u/Streamcore/main/sample-repo/internet-archive.js"
+  }
+]

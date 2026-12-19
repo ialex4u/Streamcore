@@ -1,0 +1,8 @@
+{
+  "name": "StreamCore Community Hub",
+  "description": "Open-source public-domain media add-ons for StreamCore",
+  "manifestVersion": 1,
+  "pluginLists": [
+    "https://raw.githubusercontent.com/ialex4u/Streamcore/main/sample-repo/plugins.json"
+  ]
+}
