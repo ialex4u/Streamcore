@@ -33,13 +33,14 @@ import kotlin.coroutines.resume
 class StreamExtractor(private val context: Context) {
     suspend fun extractStreams(
         pageUrl: String,
+        referer: String = "",
         onStream: ((StreamLink) -> Unit)? = null,
     ): List<StreamLink> = withContext(Dispatchers.Main) {
         suspendCancellableCoroutine { continuation ->
             val lock = Any()
             val captured = LinkedHashSet<String>()
             val capturedHeaders = LinkedHashMap<String, Map<String, String>>()
-            val defaultReferer = pageUrl
+            val defaultReferer = referer.ifBlank { pageUrl }
             val userAgent = USER_AGENT
 
             val activity = (context.applicationContext as? StreamCoreApp)?.currentActivity
@@ -134,6 +135,12 @@ class StreamExtractor(private val context: Context) {
                     }
                   } catch(e){}
                   try {
+                    var mediaNodes = document.querySelectorAll('video[src], video source[src], audio[src]');
+                    mediaNodes.forEach(function(n){
+                      try { var s = n.getAttribute('src') || n.src; if (s) check(s); } catch(e){}
+                    });
+                  } catch(e){}
+                  try {
                     var frames = document.querySelectorAll('iframe');
                     frames.forEach(function(f){
                       try {
@@ -153,7 +160,7 @@ class StreamExtractor(private val context: Context) {
                 })();
             """.trimIndent()
 
-            fun attachSniffer(targetUrl: String, isFrame: Boolean): WebView? {
+            fun attachSniffer(targetUrl: String, isFrame: Boolean, pageReferer: String): WebView? {
                 if (closed) return null
                 if (isFrame) {
                     if (!targetUrl.startsWith("http://", true) && !targetUrl.startsWith("https://", true)) return null
@@ -198,7 +205,7 @@ class StreamExtractor(private val context: Context) {
                         if (closed) return
                         handler.post {
                             if (!closed && webViews.size < 6) {
-                                attachSniffer(url, isFrame = true)
+                                attachSniffer(url, isFrame = true, pageReferer = targetUrl)
                             }
                         }
                     }
@@ -263,7 +270,8 @@ class StreamExtractor(private val context: Context) {
                         handler.postDelayed(runnable, 1000L)
                     }
                 }
-                webView.loadUrl(targetUrl)
+                val loadReferer = pageReferer.ifBlank { targetUrl }
+                webView.loadUrl(targetUrl, mapOf("Referer" to loadReferer))
                 return webView
             }
 
@@ -271,7 +279,7 @@ class StreamExtractor(private val context: Context) {
                 handler.post { cleanup() }
             }
 
-            attachSniffer(pageUrl, isFrame = false)
+            attachSniffer(pageUrl, isFrame = false, pageReferer = defaultReferer)
 
             val timeoutRunnable = Runnable {
                 val links = snapshot()
@@ -283,7 +291,7 @@ class StreamExtractor(private val context: Context) {
     }
 
     companion object {
-        const val TIMEOUT_MS = 15000L
+        const val TIMEOUT_MS = 12000L
 
         const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"

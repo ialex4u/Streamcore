@@ -178,6 +178,7 @@ data class MediaItem(
     val platform: String = "",
     val site: String = "",
     val serverUrls: List<String> = emptyList(),
+    val tags: String = "",
 )
 
 @Serializable

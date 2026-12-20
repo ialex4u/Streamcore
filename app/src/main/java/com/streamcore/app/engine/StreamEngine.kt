@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
+import org.jsoup.Jsoup
 import java.net.URLEncoder
 import java.util.Collections
 import java.util.Locale
@@ -60,12 +61,15 @@ private data class SiteMeta(
 class StreamEngine(private val context: Context) {
     private val extractor = StreamExtractor(context)
 
-    // Active TBCPL + w2w.lol sites used for home, find and search crawling.
+    // Active TBCPL + w2w.lol sites. Instant-streaming domains come first so catalog
+    // cards and server URLs prefer them over download-only blogs.
     private val activeSites = listOf(
+        "rivestream.app", "1waves.gd", "1flow.st", "meowtv.ru", "flickystream.mov",
+        "primeflix.to", "netplayz.top", "cinema.bz", "nepu.cc", "lookmovie2.to",
+        "miruro.to", "animepahe.pw", "kaa.al", "watchanimeworld.one", "animesalt.cx",
+        "toonworld4all.me", "animelok.cc",
         "new1.bollyflix.tours", "1vegamovies.baby", "new18.hdhub4u.cl", "moviesmod.free",
-        "prmovies.farm", "desicinemas.pk", "1tamilblasters.shop", "rivestream.app",
-        "1waves.gd", "1flow.st", "meowtv.ru", "flickystream.mov", "primeflix.to",
-        "netplayz.top", "miruro.to", "animepahe.pw", "watchanimeworld.one", "animesalt.cx",
+        "prmovies.farm", "desicinemas.pk", "1tamilblasters.shop",
     )
 
     private fun activePool(): List<String> =
@@ -151,7 +155,7 @@ class StreamEngine(private val context: Context) {
         val html = fetchHtml(url)
         if (html.isNullOrBlank() && cached == null) throw IllegalStateException("Metadata request failed")
 
-        val pageTitle = html?.let {
+        val pageRawTitle = html?.let {
             extractMeta(it, "og:title")
                 .ifBlank { extractMeta(it, "twitter:title") }
                 .ifBlank {
@@ -159,12 +163,19 @@ class StreamEngine(private val context: Context) {
                         .find(it)?.groupValues?.getOrNull(1).orEmpty()
                 }
         }.orEmpty().let { cleanText(it).substringBefore(" - ").substringBefore(" | ").trim() }
-        val title = pageTitle.ifBlank { cached?.title.orEmpty() }.ifBlank { "Untitled" }
+        val (cleanPageTitle, pageTitleYear) = cleanScrapedTitle(pageRawTitle)
+        val title = cleanPageTitle.ifBlank { cached?.title.orEmpty() }.ifBlank { "Untitled" }
         val poster = html?.let { extractMeta(it, "og:image").ifBlank { extractMeta(it, "twitter:image") } }
             .orEmpty().let { resolveUrl(host, it).orEmpty().ifBlank { it } }
             .ifBlank { cached?.posterUrl.orEmpty() }
         val synopsis = html?.let { extractMeta(it, "og:description").ifBlank { extractMeta(it, "description") } }.orEmpty()
-        val year = parseYear(html.orEmpty()).let { it ?: cached?.year }
+        val year = pageTitleYear ?: cached?.year ?: html?.let {
+            extractTitleYear(extractMeta(it, "og:title") + " " + extractMeta(it, "twitter:title"))
+                ?: Regex(
+                    "(?:datePublished|release_date|article:published_time)[^0-9]{0,20}((?:19|20)\\d{2})",
+                    RegexOption.IGNORE_CASE,
+                ).find(it)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        }
         val rating = cached?.rating ?: parseRating(html.orEmpty())
         val type = cached?.type ?: detectType(host, url, title, meta)
         val episodes = if (type == TvType.Movie) {
@@ -183,7 +194,9 @@ class StreamEngine(private val context: Context) {
                 ),
             )
         }
-        val serverUrls = (cached?.serverUrls ?: emptyList()).ifEmpty { listOf(url) }.distinct()
+        val serverUrls = (cached?.serverUrls ?: emptyList()).ifEmpty { listOf(url) }
+            .distinct()
+            .sortedBy { streamPriority(hostOf(it)) }
         MediaDetails(
             title = title,
             backdropUrl = poster,
@@ -201,10 +214,16 @@ class StreamEngine(private val context: Context) {
 
     /**
      * Resolve real playable .m3u8 / .mp4 / .mpd links for a TBCPL / w2w.lol title.
-     * Exact watch URLs and direct TMDB / IMDb player routes on the TBCPL / w2w.lol
-     * sites run in parallel (up to 4 candidates) inside a silent 15-second WebView race.
-     * [onLinksChanged] fires as soon as the first stream is captured and again when
-     * more servers are found, so the native Media3 player can open at once.
+     *
+     * Pipeline:
+     * 1. Clean the scraped title and resolve the TMDB / IMDb id plus episode-specific URLs
+     *    on the TBCPL / w2w.lol streaming sites.
+     * 2. Stage 1: fast parallel OkHttp + Jsoup HTTP extractor (5 seconds) that queries the
+     *    rivestream.app backend API, parses watch pages, inline JS and up to 2 iframe levels.
+     * 3. Stage 2: silent 1dp WebView sniffer (12 seconds) in parallel across the top 4
+     *    player iframe URLs and watch / episode URLs.
+     * [onLinksChanged] fires as soon as the first stream is captured and again when more
+     * servers are found, so the native Media3 player can open at once.
      */
     suspend fun loadLinks(
         episodeData: String,
@@ -215,6 +234,12 @@ class StreamEngine(private val context: Context) {
         episode: Int = 0,
         onLinksChanged: ((List<StreamLink>) -> Unit)? = null,
     ): List<StreamLink> {
+        val cleanTitle = cleanScrapedTitle(title).first
+            .ifBlank { cleanScrapedTitle(episodeData).first }
+        val slug = slugify(cleanTitle)
+        val s = season.coerceAtLeast(1)
+        val e = episode.coerceAtLeast(1)
+
         val watchUrls = LinkedHashSet<String>()
         val parts = episodeData.split("||", "|", "\n").map { it.trim() }.filter {
             it.startsWith("http://", true) || it.startsWith("https://", true)
@@ -226,46 +251,82 @@ class StreamEngine(private val context: Context) {
         for (url in parts) {
             watchUrls.addAll(StreamCatalogCache.relatedServerUrls(url))
         }
-        if (watchUrls.isEmpty()) {
-            val resolved = title.ifBlank { episodeData }
-            if (resolved.isNotBlank()) {
-                val found = runCatching { search(resolved) }.getOrDefault(emptyList())
-                found.firstOrNull()?.serverUrls?.let { watchUrls.addAll(it) }
-                found.firstOrNull()?.url?.let { watchUrls.add(it) }
+        // Match the cleaned title across the TBCPL / w2w.lol streaming sites.
+        if (cleanTitle.isNotBlank()) {
+            val found = runCatching {
+                withTimeoutOrNull(6000L) { search(cleanTitle) }
+            }.getOrNull().orEmpty()
+            val needle = cleanTitle.lowercase(Locale.ROOT)
+            val matched = found.filter { item ->
+                val t = item.title.lowercase(Locale.ROOT)
+                t == needle || t.startsWith(needle) || needle.startsWith(t) ||
+                    t.contains(needle) || needle.contains(t)
+            }.ifEmpty { found }
+            for (item in matched.take(8)) {
+                watchUrls.add(item.url)
+                watchUrls.addAll(item.serverUrls)
             }
         }
         val baseWatchUrls = watchUrls
             .filter { it.startsWith("http://", true) || it.startsWith("https://", true) }
             .distinct()
+            .sortedBy { streamPriority(hostOf(it)) }
 
-        // Look for a TMDB / IMDb id in the URL or in the watch page HTML.
-        val idSourceUrl = baseWatchUrls.firstOrNull()
-        val idHtml = idSourceUrl?.let { runCatching { withTimeoutOrNull(5000L) { fetchHtml(it) } }.getOrNull() }
-        val idText = baseWatchUrls.joinToString(" ") + " " + mediaPageUrl + " " + idHtml.orEmpty()
-        val tmdbId = Regex("themoviedb\\.org/(?:movie|tv)/(\\d+)").find(idText)?.groupValues?.getOrNull(1)
-            ?: Regex("(?i)tmdb[_\\- ]?id[=\"':\\s]+(\\d+)").find(idText)?.groupValues?.getOrNull(1)
-            ?: Regex("(?i)data-tmdb-id[=\"']?(\\d+)").find(idText)?.groupValues?.getOrNull(1)
-        val imdbId = Regex("tt\\d{7,10}").find(idText)?.value
-        val routes = directPlayerRoutes(tmdbId, imdbId, isSeries, season, episode)
+        // Resolve TMDB / IMDb id from URLs and the top matched watch pages.
+        var tmdbId: String? = null
+        var imdbId: String? = null
+        val tmdbOrgRegex = Regex("themoviedb\\.org/(?:movie|tv)/(\\d+)")
+        val tmdbParamRegex = Regex("(?i)tmdb[_\\- ]?id[=\"':\\s]+(\\d+)")
+        val tmdbDataRegex = Regex("(?i)data-tmdb-id[=\"']?(\\d+)")
+        val imdbRegex = Regex("tt\\d{7,10}")
+        fun scanIds(text: String) {
+            if (tmdbId == null) {
+                tmdbId = tmdbOrgRegex.find(text)?.groupValues?.getOrNull(1)
+                    ?: tmdbParamRegex.find(text)?.groupValues?.getOrNull(1)
+                    ?: tmdbDataRegex.find(text)?.groupValues?.getOrNull(1)
+            }
+            if (imdbId == null) imdbId = imdbRegex.find(text)?.value
+        }
+        scanIds(baseWatchUrls.joinToString(" ") + " " + mediaPageUrl)
+        if (tmdbId == null && baseWatchUrls.isNotEmpty()) {
+            val pages = coroutineScope {
+                baseWatchUrls.take(4).map { url ->
+                    async(Dispatchers.IO) {
+                        withTimeoutOrNull(5000L) { fetchHtml(url) }.orEmpty()
+                    }
+                }.awaitAll()
+            }
+            pages.forEach { scanIds(it) }
+        }
 
-        // Up to 4 candidates run in parallel: exact watch URLs first, then direct player routes.
-        val candidates = LinkedHashSet<String>()
-        for (url in baseWatchUrls) {
-            if (candidates.size >= 2) break
-            candidates.add(url)
+        val directRoutes = directPlayerRoutes(tmdbId, imdbId, isSeries, s, e)
+        val episodeRoutes = linkedSetOf<String>()
+        if (slug.isNotBlank()) {
+            if (isSeries) {
+                episodeRoutes.add("https://watchanimeworld.one/episode/$slug-${s}x$e/")
+                episodeRoutes.add("https://miruro.to/watch/$slug-episode-$e")
+            } else {
+                episodeRoutes.add("https://miruro.to/watch/$slug")
+            }
         }
-        for (route in routes) {
-            if (candidates.size >= 4) break
-            candidates.add(route)
+        val apiRoutes = tmdbId?.takeIf { it.isNotBlank() }?.let { id ->
+            if (isSeries) {
+                listOf(
+                    "https://rivestream.app/api/backendfetch?requestID=tvVideoProvider&id=$id&season=$s&episode=$e&service=flowcast",
+                )
+            } else {
+                listOf(
+                    "https://rivestream.app/api/backendfetch?requestID=movieVideoProvider&id=$id&service=flowcast",
+                )
+            }
+        }.orEmpty()
+
+        if (baseWatchUrls.isEmpty() && directRoutes.isEmpty() && episodeRoutes.isEmpty() && apiRoutes.isEmpty()) {
+            return emptyList()
         }
-        for (url in baseWatchUrls) {
-            if (candidates.size >= 4) break
-            candidates.add(url)
-        }
-        if (candidates.isEmpty()) return emptyList()
 
         val direct = mutableListOf<StreamLink>()
-        val seen = mutableSetOf<String>()
+        val seen = LinkedHashSet<String>()
         val lock = Any()
 
         fun snapshot(): List<StreamLink> = synchronized(lock) {
@@ -280,6 +341,8 @@ class StreamEngine(private val context: Context) {
                 for (link in links) {
                     val linkUrl = link.url.trim()
                     if (linkUrl.isBlank()) continue
+                    if (!linkUrl.startsWith("http://", true) && !linkUrl.startsWith("https://", true)) continue
+                    if (StreamExtractor.isBlockedAdUrl(linkUrl)) continue
                     if (linkUrl in seen) continue
                     if (direct.size >= 3) break
                     seen.add(linkUrl)
@@ -296,23 +359,77 @@ class StreamEngine(private val context: Context) {
             }
         }
 
-        coroutineScope {
-            val jobs = mutableListOf<Job>()
-            for (url in candidates) {
-                jobs += launch(Dispatchers.IO) {
-                    runCatching { addDirect(fetchDirectStreams(url)) }
+        fun addUrls(urls: List<String>, referer: String) {
+            addDirect(
+                urls.map { streamUrl ->
+                    StreamLink(
+                        source = "Server",
+                        name = "Server",
+                        url = streamUrl,
+                        referer = referer,
+                        headers = mapOf("User-Agent" to USER_AGENT, "Referer" to referer),
+                        isM3u8 = streamUrl.contains(".m3u8", true),
+                        isDash = streamUrl.contains(".mpd", true),
+                    )
+                },
+            )
+        }
+
+        // Stage 1: fast parallel HTTP + recursive iframe extractor (5 seconds).
+        val stage1Deadline = System.currentTimeMillis() + 5000L
+        val stage1Targets = LinkedHashMap<String, String>() // url -> referer
+        for (url in baseWatchUrls.take(3)) stage1Targets.putIfAbsent(url, mediaPageUrl.ifBlank { url })
+        for (url in episodeRoutes) stage1Targets.putIfAbsent(url, "https://${hostOf(url).orEmpty()}/")
+        for (url in directRoutes.take(4)) stage1Targets.putIfAbsent(url, mediaPageUrl.ifBlank { url })
+        for (url in apiRoutes) stage1Targets.putIfAbsent(url, "https://rivestream.app/")
+
+        val seenPages = Collections.synchronizedSet(LinkedHashSet<String>())
+        val stage1 = coroutineScope {
+            stage1Targets.entries.map { (url, ref) ->
+                async(Dispatchers.IO) {
+                    runCatching { probeHttp(url, ref, 0, stage1Deadline, seenPages) }.getOrDefault(HttpProbe())
                 }
-                jobs += launch(Dispatchers.Main) {
-                    runCatching {
-                        val links = withTimeoutOrNull(StreamExtractor.TIMEOUT_MS + 1000L) {
-                            extractor.extractStreams(url) { first -> addDirect(listOf(first)) }
-                        } ?: emptyList()
-                        addDirect(links)
+            }.awaitAll()
+        }
+        val iframeUrls = LinkedHashSet<String>()
+        for (probe in stage1) {
+            if (probe.streams.isNotEmpty()) {
+                addUrls(probe.streams, mediaPageUrl.ifBlank { baseWatchUrls.firstOrNull().orEmpty() })
+            }
+            iframeUrls.addAll(probe.frames)
+        }
+
+        // Stage 2: silent 1dp WebView sniffer, 12s parallel across the top 4 URLs.
+        val stage2Targets = LinkedHashMap<String, String>() // url -> referer
+        for (frame in iframeUrls) {
+            if (stage2Targets.size >= 4) break
+            stage2Targets.putIfAbsent(frame, mediaPageUrl.ifBlank { baseWatchUrls.firstOrNull() ?: frame })
+        }
+        for (url in directRoutes + episodeRoutes + baseWatchUrls) {
+            if (stage2Targets.size >= 4) break
+            val ref = if (url in baseWatchUrls) {
+                mediaPageUrl.ifBlank { url }
+            } else {
+                mediaPageUrl.ifBlank { "https://${hostOf(url).orEmpty()}/" }
+            }
+            stage2Targets.putIfAbsent(url, ref)
+        }
+
+        if (stage2Targets.isNotEmpty() && synchronized(lock) { direct.size } < 3) {
+            coroutineScope {
+                val jobs = stage2Targets.entries.map { (url, ref) ->
+                    launch(Dispatchers.Main) {
+                        runCatching {
+                            val links = withTimeoutOrNull(StreamExtractor.TIMEOUT_MS + 1000L) {
+                                extractor.extractStreams(url, referer = ref) { first -> addDirect(listOf(first)) }
+                            } ?: emptyList()
+                            addDirect(links)
+                        }
                     }
                 }
+                val finished = withTimeoutOrNull(StreamExtractor.TIMEOUT_MS + 1500L) { jobs.joinAll() }
+                if (finished == null) jobs.forEach { it.cancel() }
             }
-            val finished = withTimeoutOrNull(StreamExtractor.TIMEOUT_MS + 2500L) { jobs.joinAll() }
-            if (finished == null) jobs.forEach { it.cancel() }
         }
 
         return snapshot()
@@ -339,11 +456,10 @@ class StreamEngine(private val context: Context) {
         ) else listOf(
             "https://rivestream.app/embed?type=tv&id=$id&season=$s&episode=$e",
             "https://1waves.gd/tv/$id/$s/$e",
-            "https://1waves.gd/tv/$id",
-            "https://1flow.st/tv/$id",
-            "https://flickystream.mov/tv/$id",
-            "https://primeflix.to/tv/$id",
-            "https://netplayz.top/tv/$id",
+            "https://1flow.st/tv/$id/$s/$e",
+            "https://flickystream.mov/tv/$id/$s/$e",
+            "https://primeflix.to/tv/$id/$s/$e",
+            "https://netplayz.top/tv/$id/$s/$e",
         )
     }
 
@@ -395,12 +511,12 @@ class StreamEngine(private val context: Context) {
             val alt = attr(imgTag, listOf("alt", "title"))
             val linkTitle = attr(match.value.substringBefore('>'), listOf("title"))
             val text = cleanText(inner)
-            val title = cleanText(linkTitle.ifBlank { alt }.ifBlank { text })
+            val rawTitle = cleanText(linkTitle.ifBlank { alt }.ifBlank { text })
+            val (title, titleYear) = cleanScrapedTitle(rawTitle)
             if (title.length < 2) continue
 
-            val metaText = (text + " " + title + " " + match.value.substringBefore('>')).lowercase(Locale.ROOT)
-            val year = Regex("(19|20)\\d{2}").find(text)?.value?.toIntOrNull()
-                ?: Regex("(19|20)\\d{2}").find(title)?.value?.toIntOrNull()
+            val metaText = (text + " " + rawTitle + " " + match.value.substringBefore('>')).lowercase(Locale.ROOT)
+            val year = titleYear ?: extractTitleYear(text)
             val genre = knownGenres.firstOrNull { metaText.contains(it.lowercase(Locale.ROOT)) }.orEmpty()
             val rating = parseRating(metaText)
             val platform = detectPlatform(metaText)
@@ -409,7 +525,7 @@ class StreamEngine(private val context: Context) {
                 looksLikeSeries(absUrl + " " + title) -> TvType.TvSeries
                 else -> meta.type
             }
-            val language = guessLanguage(title + " " + text, meta.language)
+            val language = guessLanguage(rawTitle + " " + text, meta.language)
             val item = MediaItem(
                 title = title,
                 url = absUrl,
@@ -424,6 +540,7 @@ class StreamEngine(private val context: Context) {
                 platform = platform,
                 site = host,
                 serverUrls = listOf(absUrl),
+                tags = (rawTitle + " " + text).take(300),
             )
             val key = title.lowercase(Locale.ROOT) + "|" + type.name
             if (!result.containsKey(key)) result[key] = item
@@ -439,10 +556,17 @@ class StreamEngine(private val context: Context) {
             if (key.isBlank()) continue
             val existing = map[key]
             if (existing == null) {
-                map[key] = item.copy(serverUrls = (listOf(item.url) + item.serverUrls).distinct())
+                map[key] = item.copy(
+                    serverUrls = (listOf(item.url) + item.serverUrls)
+                        .distinct()
+                        .sortedBy { streamPriority(hostOf(it)) },
+                )
             } else {
+                val preferIncomingSite = streamPriority(hostOf(item.site)) < streamPriority(hostOf(existing.site))
                 map[key] = existing.copy(
-                    serverUrls = (existing.serverUrls + item.url + item.serverUrls).distinct(),
+                    serverUrls = (existing.serverUrls + item.url + item.serverUrls)
+                        .distinct()
+                        .sortedBy { streamPriority(hostOf(it)) },
                     posterUrl = existing.posterUrl.ifBlank { item.posterUrl },
                     year = existing.year ?: item.year,
                     rating = existing.rating ?: item.rating,
@@ -450,10 +574,12 @@ class StreamEngine(private val context: Context) {
                     language = existing.language.ifBlank { item.language },
                     region = existing.region.ifBlank { item.region },
                     platform = existing.platform.ifBlank { item.platform },
+                    site = if (preferIncomingSite) item.site else existing.site,
+                    tags = existing.tags.ifBlank { item.tags },
                 )
             }
         }
-        return map.values.toList()
+        return map.values.sortedBy { streamPriority(hostOf(it.site)) }
     }
 
     private fun parseEpisodes(
@@ -503,41 +629,96 @@ class StreamEngine(private val context: Context) {
         return result.values.sortedWith(compareBy({ it.season ?: 0 }, { it.episode ?: 0 }))
     }
 
-    private suspend fun fetchDirectStreams(url: String): List<StreamLink> {
-        val html = fetchHtml(url) ?: return emptyList()
-        val found = LinkedHashSet<String>()
-        val absoluteRegex = Regex("""https?://[^\s"'<>]+\.(m3u8|mp4|mpd)(\?[^\s"'<>]*)?""", RegexOption.IGNORE_CASE)
-        absoluteRegex.findAll(html).forEach { match -> found += match.value }
-        val relativeRegex = Regex("""['"]([^'"]+\.m3u8[^'"]*)['"]""", RegexOption.IGNORE_CASE)
-        relativeRegex.findAll(html).forEach { match ->
-            val rel = match.groupValues.getOrNull(1).orEmpty()
-            if (rel.isNotBlank() && !rel.startsWith("http")) {
-                resolveUrl(hostOf(url).orEmpty(), rel)?.let { found += it }
+    private data class HttpProbe(
+        val streams: List<String> = emptyList(),
+        val frames: List<String> = emptyList(),
+    )
+
+    /**
+     * Stage 1 HTTP probe: fetch a page, collect direct stream URLs from the HTML, inline JS
+     * and JSON, then follow up to 2 levels of player iframes with proper Referer headers.
+     */
+    private suspend fun probeHttp(
+        url: String,
+        referer: String,
+        depth: Int,
+        deadline: Long,
+        seenPages: MutableSet<String>,
+    ): HttpProbe = coroutineScope {
+        val remaining = deadline - System.currentTimeMillis()
+        if (remaining <= 0L || url.isBlank()) return@coroutineScope HttpProbe()
+        if (!seenPages.add(url)) return@coroutineScope HttpProbe()
+        val body = withTimeoutOrNull(remaining) { fetchHtml(url, referer) }
+            ?: return@coroutineScope HttpProbe()
+        val streams = LinkedHashSet<String>()
+        val frames = LinkedHashSet<String>()
+        val host = hostOf(url).orEmpty()
+
+        fun takeStream(raw: String) {
+            val value = raw.trim()
+                .replace("\\/", "/")
+                .replace("\\u0026", "&")
+                .replace("&amp;", "&")
+                .trim()
+            if (value.isBlank()) return
+            val resolved = resolveUrl(host, value)?.trim() ?: return
+            if (!resolved.startsWith("http://", true) && !resolved.startsWith("https://", true)) return
+            if (!StreamExtractor.isStreamUrl(resolved)) return
+            if (StreamExtractor.isBlockedAdUrl(resolved)) return
+            streams.add(resolved)
+        }
+
+        // Direct URLs and JSON fields anywhere in the response.
+        Regex("https?://[^\\s\"'<>\\\\]+").findAll(body).forEach { takeStream(it.value) }
+        Regex("\"(?:url|link|file|source|stream|src)\"\\s*:\\s*\"([^\"]+)\"").findAll(body)
+            .forEach { takeStream(it.groupValues[1]) }
+        Regex("(?:file|source|src|url)\\s*[:=]\\s*['\"]([^'\"]+\\.(?:m3u8|mp4|mpd)[^'\"]*)['\"]", RegexOption.IGNORE_CASE)
+            .findAll(body).forEach { takeStream(it.groupValues[1]) }
+        Regex("['\"]([^'\"\\s]+\\.(?:m3u8|mp4|mpd)(?:\\?[^'\"]*)?)['\"]", RegexOption.IGNORE_CASE)
+            .findAll(body).forEach { takeStream(it.groupValues[1]) }
+
+        if (!url.contains("/api/", true)) {
+            runCatching { Jsoup.parse(body, url) }.getOrNull()?.let { doc ->
+                doc.select("iframe").forEach { el ->
+                    val src = el.attr("src")
+                        .ifBlank { el.attr("data-src") }
+                        .ifBlank { el.attr("data-lazy-src") }
+                        .ifBlank { el.attr("data-original") }
+                    resolveUrl(host, src)?.let { abs ->
+                        if (abs.startsWith("http://", true) || abs.startsWith("https://", true)) {
+                            if (!StreamExtractor.isBlockedAdUrl(abs)) frames.add(abs)
+                        }
+                    }
+                }
+                doc.select("video, video source, source").forEach { el ->
+                    val src = el.attr("src").ifBlank { el.attr("data-src") }
+                    if (src.isNotBlank()) takeStream(src)
+                }
             }
         }
-        return found.map { streamUrl ->
-            StreamLink(
-                source = "Server",
-                name = "Server",
-                url = streamUrl,
-                referer = url,
-                headers = mapOf("User-Agent" to USER_AGENT, "Referer" to url),
-                isM3u8 = streamUrl.contains(".m3u8", true),
-                isDash = streamUrl.contains(".mpd", true),
-            )
+
+        if (depth < 2 && frames.isNotEmpty()) {
+            val children = frames.take(6).map { frame ->
+                async(Dispatchers.IO) { probeHttp(frame, url, depth + 1, deadline, seenPages) }
+            }.awaitAll()
+            for (child in children) {
+                streams.addAll(child.streams)
+                frames.addAll(child.frames)
+            }
         }
+        HttpProbe(streams = streams.toList(), frames = frames.toList())
     }
 
-    private suspend fun fetchHtml(url: String): String? = withContext(Dispatchers.IO) {
+    private suspend fun fetchHtml(url: String, referer: String = ""): String? = withContext(Dispatchers.IO) {
         withTimeoutOrNull(12000L) {
             runCatching {
-                val request = Request.Builder()
+                val builder = Request.Builder()
                     .url(url)
                     .header("User-Agent", USER_AGENT)
                     .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                     .header("Accept-Language", "en-US,en;q=0.9,hi;q=0.8")
-                    .get()
-                    .build()
+                if (referer.isNotBlank()) builder.header("Referer", referer)
+                val request = builder.get().build()
                 NetworkClient.shared.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) null else response.body?.string()
                 }
@@ -676,14 +857,85 @@ class StreamEngine(private val context: Context) {
     private fun sameSite(a: String, b: String): Boolean =
         a.lowercase(Locale.ROOT).removePrefix("www.") == b.lowercase(Locale.ROOT).removePrefix("www.")
 
-    private fun parseYear(text: String): Int? {
-        val match = Regex("(19|20)\\d{2}").find(text) ?: return null
-        return match.value.toIntOrNull()
+    /** Extract a release year only from a bracketed year or one tied to release tags. */
+    private fun extractTitleYear(raw: String): Int? {
+        val text = cleanText(raw)
+        if (text.isBlank()) return null
+        val bracket = Regex("[\\(\\{\\[\\s]*?((?:19|20)\\d{2})\\s*[\\)\\}\\]]").find(text)
+        if (bracket != null) return bracket.groupValues[1].toIntOrNull()
+        val inline = Regex(
+            "\\b((?:19|20)\\d{2})\\b(?=\\s*(?:dual|hindi|english|tamil|telugu|malayalam|kannada|480p|720p|1080p|2160p|4k|esub|esubs|hdtc|hdcam|hdtv|web|bluray|dvdrip|movie|full|download|watch|hq|cam|pre))",
+            RegexOption.IGNORE_CASE,
+        ).find(text)
+        return inline?.groupValues?.getOrNull(1)?.toIntOrNull()
+    }
+
+    /**
+     * Strip WordPress download junk from scraped titles.
+     * "Download Dune: Part Three (2026) Dual Audio [Hindi-English] 1080p" ->
+     * "Dune: Part Three" with year 2026.
+     */
+    private fun cleanScrapedTitle(raw: String): Pair<String, Int?> {
+        val original = cleanText(raw)
+        if (original.isBlank()) return "" to null
+        val year = extractTitleYear(original)
+        var value = original.replace(
+            Regex("^\\s*(?:download|watch|free\\s+download)\\s+", RegexOption.IGNORE_CASE),
+            "",
+        )
+        val cutPatterns = listOf(
+            Regex("[\\(\\{\\[\\s]*?(?:19|20)\\d{2}\\s*[\\)\\}\\]]"),
+            Regex("\\b(?:19|20)\\d{2}\\b(?=\\s*(?:dual|hindi|english|tamil|telugu|malayalam|kannada|480p|720p|1080p|2160p|4k|esub|esubs|hdtc|hdcam|hdtv|web|bluray|dvdrip|movie|full|download|watch))", RegexOption.IGNORE_CASE),
+            Regex("\\{[^}]*\\}"),
+            Regex("\\[[^\\]]*(?:hindi|english|tamil|telugu|malayalam|kannada|dual|480p|720p|1080p|2160p|4k|esub|esubs|hdtc|hdcam|web|rip|bluray|cam)[^\\]]*\\]", RegexOption.IGNORE_CASE),
+            Regex("\\b(?:480p|720p|1080p|2160p|4k|hdtc|hdtv|hdcam|web\\s*-?\\s*dl|webrip|bluray|dvdrip|hdrip|predvd|predvdrip|camrip|esub|esubs|dual\\s+audio|hindi|english|tamil|telugu|malayalam|kannada|watch\\s+online|full\\s+movie|movie\\s+download|free\\s+download)\\b", RegexOption.IGNORE_CASE),
+            Regex("\\|\\s*(?:480p|720p|1080p|2160p|4k|hindi|english|dual|web|hd)", RegexOption.IGNORE_CASE),
+        )
+        var cutAt = value.length
+        for (pattern in cutPatterns) {
+            val match = pattern.find(value) ?: continue
+            if (match.range.first in 1 until cutAt) cutAt = match.range.first
+        }
+        value = value.substring(0, cutAt)
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .trim('-', '|', ':', '–', '—', ',', '.', '_', ' ')
+            .replace(Regex("\\s+\\|\\s*$"), "")
+            .trim()
+        if (value.length < 2) value = original
+        return value to year
+    }
+
+    private fun slugify(title: String): String =
+        title.lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9]+"), "-")
+            .trim('-')
+
+    /** 0 = instant-streaming site, 1 = other, 2 = download-only blog. */
+    private fun streamPriority(host: String?): Int {
+        val h = host?.lowercase(Locale.ROOT).orEmpty()
+        return when {
+            streamingSites.any { h == it || h.endsWith(".$it") } -> 0
+            downloadSites.any { h.contains(it) } -> 2
+            else -> 1
+        }
     }
 
     private companion object {
         const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
+        val streamingSites = listOf(
+            "rivestream.app", "1waves.gd", "1flow.st", "meowtv.ru", "flickystream.mov",
+            "primeflix.to", "netplayz.top", "cinema.bz", "nepu.cc", "lookmovie2.to",
+            "miruro.to", "animepahe.pw", "kaa.al", "watchanimeworld.one", "animesalt.cx",
+            "toonworld4all.me", "animelok.cc",
+        )
+
+        val downloadSites = listOf(
+            "bollyflix", "vegamovies", "hdhub4u", "moviesmod", "prmovies",
+            "desicinemas", "1tamilblasters", "watchanimeworld", "animesalt",
+        )
 
         val knownGenres = listOf(
             "Action", "Adventure", "Animation", "Biography", "Comedy", "Crime", "Documentary",

@@ -5,20 +5,14 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
@@ -38,17 +32,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.streamcore.app.engine.TvType
 import com.streamcore.app.ui.components.EmptyState
-import com.streamcore.app.ui.components.MediaCard
 import com.streamcore.app.ui.components.MediaListRow
 import com.streamcore.app.ui.components.typeLabel
 import com.streamcore.app.ui.theme.CyanHighlight
-import com.streamcore.app.ui.theme.ErrorRed
 import com.streamcore.app.ui.theme.GlassSurface
 import com.streamcore.app.ui.theme.OledBackground
 import com.streamcore.app.ui.theme.OutlineColor
@@ -60,11 +50,13 @@ private data class SearchFilterOption(val label: String, val type: TvType?)
 
 private val SearchFilters = listOf(
     SearchFilterOption("All", null),
-    SearchFilterOption("Movie", TvType.Movie),
-    SearchFilterOption("TV Series", TvType.TvSeries),
+    SearchFilterOption("Movies", TvType.Movie),
+    SearchFilterOption("TV Shows", TvType.TvSeries),
     SearchFilterOption("Anime", TvType.Anime),
-    SearchFilterOption("Live", TvType.Live),
 )
+
+private val SearchLanguages = listOf("All", "Hindi", "English", "Tamil", "Telugu", "Malayalam", "Kannada")
+private val SearchSorts = listOf("Default", "Latest", "Most Viewed", "Rating")
 
 @Composable
 fun SearchScreen(
@@ -72,6 +64,7 @@ fun SearchScreen(
     viewModel: SearchViewModel = viewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    val items by viewModel.filteredAndSortedItems.collectAsState()
 
     Column(
         modifier = Modifier
@@ -142,7 +135,7 @@ fun SearchScreen(
         Spacer(modifier = Modifier.height(6.dp))
 
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(listOf("All", "Hindi", "English", "Tamil", "Telugu")) { lang ->
+            items(SearchLanguages) { lang ->
                 SearchFilterChip(
                     label = lang,
                     selected = state.languageFilter == lang,
@@ -154,7 +147,7 @@ fun SearchScreen(
         Spacer(modifier = Modifier.height(6.dp))
 
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(listOf("Relevance", "Latest", "Rating")) { sort ->
+            items(SearchSorts) { sort ->
                 SearchFilterChip(
                     label = sort,
                     selected = state.sortOption == sort,
@@ -171,15 +164,7 @@ fun SearchScreen(
                 .fillMaxWidth(),
         ) {
             when {
-                state.query.isBlank() -> {
-                    EmptyState(
-                        title = "Find something to watch",
-                        message = "Type a title above. Results appear after a short pause.",
-                        modifier = Modifier.padding(top = 8.dp),
-                    )
-                }
-
-                state.isSearching -> {
+                state.isSearching && items.isEmpty() -> {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -196,7 +181,7 @@ fun SearchScreen(
                     }
                 }
 
-                state.error != null && state.groups.isEmpty() -> {
+                items.isEmpty() && state.error != null -> {
                     EmptyState(
                         title = "Search problem",
                         message = state.error.orEmpty(),
@@ -204,10 +189,14 @@ fun SearchScreen(
                     )
                 }
 
-                state.groups.isEmpty() -> {
+                items.isEmpty() -> {
                     EmptyState(
-                        title = "No results",
-                        message = "Try a different title, filter, or add more sources.",
+                        title = if (state.query.isBlank()) "Find something to watch" else "No results",
+                        message = if (state.query.isBlank()) {
+                            "Type a title above. Filters and sorting apply as you type."
+                        } else {
+                            "Try a different title, filter, or sorting option."
+                        },
                         modifier = Modifier.padding(top = 8.dp),
                     )
                 }
@@ -218,38 +207,23 @@ fun SearchScreen(
                         contentPadding = PaddingValues(bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        state.groups.forEach { group ->
-                            item(key = "group-${group.title}") {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(top = 8.dp, bottom = 2.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = group.title,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = CyanHighlight,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    Text(
-                                        text = "${group.items.size} result(s)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = TextSecondary,
-                                    )
-                                }
-                            }
-                            items(
-                                items = group.items,
-                                key = { "${it.addonId}|${it.url}" },
-                            ) { item ->
-                                MediaListRow(
-                                    item = item,
-                                    onClick = { onOpenDetails(item.addonId, item.url) },
-                                    secondaryText = typeLabel(item.type),
-                                )
-                            }
+                        item(key = "count") {
+                            Text(
+                                text = "${items.size} result(s)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp),
+                            )
+                        }
+                        items(
+                            items = items,
+                            key = { "${it.addonId}|${it.url}" },
+                        ) { item ->
+                            MediaListRow(
+                                item = item,
+                                onClick = { onOpenDetails(item.addonId, item.url) },
+                                secondaryText = typeLabel(item.type),
+                            )
                         }
                     }
                 }

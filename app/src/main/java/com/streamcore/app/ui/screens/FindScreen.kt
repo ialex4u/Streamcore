@@ -71,6 +71,7 @@ fun FindScreen(
     viewModel: SearchViewModel = viewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    val filteredItems by viewModel.filteredAndSortedItems.collectAsState()
     var sortExpanded by remember { mutableStateOf(false) }
     var showMore by remember { mutableStateOf(false) }
 
@@ -156,12 +157,16 @@ fun FindScreen(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        val items: List<MediaItem> = state.groups.flatMap { it.items }
+        val items: List<MediaItem> = filteredItems
         if (items.isEmpty()) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 EmptyState(
-                    title = "Find something to watch",
-                    message = "Type a title above. Results appear after a short pause.",
+                    title = if (state.query.isBlank() && !state.isSearching) "No titles available" else "No results",
+                    message = if (state.isSearching) {
+                        "Searching…"
+                    } else {
+                        "Type a title above or change a filter."
+                    },
                 )
             }
         } else {
