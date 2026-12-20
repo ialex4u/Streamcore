@@ -11,6 +11,7 @@ import com.streamcore.app.data.DownloadTracker
 import com.streamcore.app.data.SettingsDataStore
 import com.streamcore.app.engine.AddonRuntime
 import com.streamcore.app.engine.AuthManager
+import com.streamcore.app.engine.LocalStreamProxy
 import com.streamcore.app.engine.RepositoryManager
 import com.streamcore.app.engine.StreamEngine
 
@@ -45,6 +46,7 @@ class StreamCoreApp : Application() {
             override fun onActivitySaveInstanceState(activity: Activity, outState: android.os.Bundle) {}
             override fun onActivityDestroyed(activity: Activity) { if (currentActivity == activity) currentActivity = null }
         })
+        LocalStreamProxy.start(this)
         database = AppDatabase.getInstance(this)
         repositoryManager = RepositoryManager(this)
         addonRuntime = AddonRuntime(this)

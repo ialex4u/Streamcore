@@ -21,7 +21,7 @@ import java.util.LinkedHashSet
 import kotlin.coroutines.resume
 
 /**
- * Silent window-attached 1dp WebView stream sniffer.
+ * Silent window-attached 360dp x 640dp off-screen WebView stream sniffer.
  *
  * It loads a TBCPL / w2w.lol watch page or a direct player route, clicks play buttons
  * every second, follows nested video iframes (never ad iframes) and intercepts
@@ -209,8 +209,16 @@ class StreamExtractor(private val context: Context) {
                     useWideViewPort = true
                     setSupportMultipleWindows(false)
                 }
-                val params = ViewGroup.LayoutParams(1, 1)
-                webView.alpha = 0f
+                // Full phone viewport (360dp x 640dp) kept attached off-screen so React
+                // players pass innerWidth / innerHeight anti-bot checks.
+                val density = context.resources.displayMetrics.density
+                val params = ViewGroup.LayoutParams(
+                    (360f * density).toInt().coerceAtLeast(1),
+                    (640f * density).toInt().coerceAtLeast(1),
+                )
+                webView.alpha = 0.01f
+                webView.translationX = -10000f
+                webView.translationY = 0f
                 if (root != null) {
                     root.addView(webView, params)
                 }

@@ -305,8 +305,8 @@ class StreamEngine(private val context: Context) {
      *    on the TBCPL / w2w.lol streaming sites.
      * 2. Stage 1: fast parallel OkHttp + Jsoup HTTP extractor (5 seconds) that queries the
      *    rivestream.app backend API, parses watch pages, inline JS and up to 2 iframe levels.
-     * 3. Stage 2: silent 1dp WebView sniffer (12 seconds) in parallel across the top 4
-     *    player iframe URLs and watch / episode URLs.
+     * 3. Stage 2: silent 360dp x 640dp off-screen WebView sniffer (14 seconds) in parallel
+     *    across the top 4 player iframe URLs and watch / episode URLs.
      * [onLinksChanged] fires as soon as the first stream is captured and again when more
      * servers are found, so the native Media3 player can open at once.
      */
@@ -415,15 +415,15 @@ class StreamEngine(private val context: Context) {
                 }
             }
         }
-        val apiRoutes = tmdbId?.takeIf { it.isNotBlank() }?.let { id ->
-            if (isSeries) {
-                listOf(
-                    "https://rivestream.app/api/backendfetch?requestID=tvVideoProvider&id=$id&season=$s&episode=$e&service=flowcast",
-                )
-            } else {
-                listOf(
-                    "https://rivestream.app/api/backendfetch?requestID=movieVideoProvider&id=$id&service=flowcast",
-                )
+        val apiId = tmdbId?.takeIf { it.isNotBlank() }
+            ?: imdbId?.takeIf { it.isNotBlank() }
+        val apiRoutes = apiId?.let { id ->
+            rivestreamProviders.map { provider ->
+                if (isSeries) {
+                    "https://rivestream.app/api/backendfetch?requestID=tvVideoProvider&id=$id&season=$s&episode=$e&service=$provider"
+                } else {
+                    "https://rivestream.app/api/backendfetch?requestID=movieVideoProvider&id=$id&service=$provider"
+                }
             }
         }.orEmpty()
 
@@ -507,7 +507,7 @@ class StreamEngine(private val context: Context) {
             iframeUrls.addAll(probe.frames)
         }
 
-        // Stage 2: silent 1dp WebView sniffer, 14s parallel across the top 4 URLs.
+        // Stage 2: silent 360dp x 640dp off-screen WebView sniffer, 14s parallel across the top 4 URLs.
         val stage2Targets = LinkedHashMap<String, String>() // url -> referer
         for (frame in iframeUrls) {
             if (stage2Targets.size >= 4) break
@@ -675,19 +675,43 @@ class StreamEngine(private val context: Context) {
                 )
             } else {
                 val preferIncomingSite = streamPriority(hostOf(item.site)) < streamPriority(hostOf(existing.site))
+                // Cinemeta / Kitsu items supply clean titles, posters and years. Prefer them
+                // over WordPress "Download ... 480p" cards while keeping the stream watch URLs.
+                val incomingIsMeta = MetadataCatalog.isMetadataUrl(item.url)
+                val existingIsMeta = MetadataCatalog.isMetadataUrl(existing.url)
+                val cleanIncoming = incomingIsMeta && !existingIsMeta
+                val cleanExisting = existingIsMeta && !incomingIsMeta
                 map[key] = existing.copy(
+                    title = if (cleanIncoming) item.title else existing.title,
+                    posterUrl = if (cleanIncoming) {
+                        item.posterUrl.ifBlank { existing.posterUrl }
+                    } else {
+                        existing.posterUrl.ifBlank { item.posterUrl }
+                    },
+                    year = if (cleanIncoming) item.year ?: existing.year else existing.year ?: item.year,
+                    rating = if (cleanIncoming) item.rating ?: existing.rating else existing.rating ?: item.rating,
+                    genre = if (cleanIncoming) {
+                        item.genre.ifBlank { existing.genre }
+                    } else {
+                        existing.genre.ifBlank { item.genre }
+                    },
+                    language = if (cleanIncoming) {
+                        item.language.ifBlank { existing.language }
+                    } else {
+                        existing.language.ifBlank { item.language }
+                    },
+                    region = if (cleanIncoming) {
+                        item.region.ifBlank { existing.region }
+                    } else {
+                        existing.region.ifBlank { item.region }
+                    },
+                    platform = existing.platform.ifBlank { item.platform },
+                    type = if (cleanExisting) existing.type else if (cleanIncoming) item.type else existing.type,
+                    site = if (preferIncomingSite) item.site else existing.site,
+                    tags = existing.tags.ifBlank { item.tags },
                     serverUrls = (existing.serverUrls + item.url + item.serverUrls)
                         .distinct()
                         .sortedBy { streamPriority(hostOf(it)) },
-                    posterUrl = existing.posterUrl.ifBlank { item.posterUrl },
-                    year = existing.year ?: item.year,
-                    rating = existing.rating ?: item.rating,
-                    genre = existing.genre.ifBlank { item.genre },
-                    language = existing.language.ifBlank { item.language },
-                    region = existing.region.ifBlank { item.region },
-                    platform = existing.platform.ifBlank { item.platform },
-                    site = if (preferIncomingSite) item.site else existing.site,
-                    tags = existing.tags.ifBlank { item.tags },
                 )
             }
         }
@@ -770,6 +794,9 @@ class StreamEngine(private val context: Context) {
             val value = raw.trim()
                 .replace("\\/", "/")
                 .replace("\\u0026", "&")
+                .replace("\\u003d", "=")
+                .replace("\\u003f", "?")
+                .replace("\\u002F", "/")
                 .replace("&amp;", "&")
                 .trim()
             if (value.isBlank()) return
@@ -1043,6 +1070,9 @@ class StreamEngine(private val context: Context) {
             "miruro.to", "animepahe.pw", "kaa.al", "watchanimeworld.one", "animesalt.cx",
             "toonworld4all.me", "animelok.cc",
         )
+
+        // Rivestream backend provider services queried through the DoH HTTP client first.
+        val rivestreamProviders = listOf("flowcast", "asiacloud", "lumina", "shadow", "alpha")
 
         val downloadSites = listOf(
             "bollyflix", "vegamovies", "hdhub4u", "moviesmod", "prmovies",

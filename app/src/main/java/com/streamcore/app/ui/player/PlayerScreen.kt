@@ -130,6 +130,7 @@ import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import com.streamcore.app.data.DownloadService
 import com.streamcore.app.data.isDirectDownloadable
+import com.streamcore.app.engine.LocalStreamProxy
 import com.streamcore.app.engine.StreamExtractor
 import com.streamcore.app.engine.StreamLink
 import com.streamcore.app.ui.theme.CyanHighlight
@@ -346,7 +347,7 @@ fun PlayerScreen(
     fun saveCurrent() {
         val requestLink = viewModel.uiState.value.playRequest?.link ?: return
         val currentItem = exoPlayer.currentMediaItem ?: return
-        if (currentItem.mediaId != requestLink.url) return
+        if (currentItem.mediaId != proxyForPlayer(requestLink).url) return
         val duration = exoPlayer.duration
         val safeDuration = if (duration == C.TIME_UNSET || duration < 0L) 0L else duration
         val position = exoPlayer.currentPosition.coerceAtLeast(0L)
@@ -470,10 +471,11 @@ fun PlayerScreen(
     val request = state.playRequest
     LaunchedEffect(request?.id) {
         val activeRequest = request ?: return@LaunchedEffect
-        linkHolder.link = activeRequest.link
+        val playableLink = proxyForPlayer(activeRequest.link)
+        linkHolder.link = playableLink
         audioOverride = false
         scrubPosition = null
-        exoPlayer.setMediaItem(buildMediaItem(activeRequest.link))
+        exoPlayer.setMediaItem(buildMediaItem(playableLink))
         exoPlayer.prepare()
         if (activeRequest.startPositionMs > 0L) {
             exoPlayer.seekTo(activeRequest.startPositionMs)
@@ -1520,6 +1522,28 @@ private fun SpeedSheetContent(
             )
         }
     }
+}
+
+/**
+ * Route every remote stream through the local 127.0.0.1 proxy so child HLS playlists,
+ * AES-128 keys and segments keep the Referer / Origin / User-Agent / Cookie headers.
+ */
+private fun proxyForPlayer(link: StreamLink): StreamLink {
+    val url = link.url.trim()
+    if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return link
+    val ua = link.headers.entries
+        .firstOrNull { it.key.trim().equals("User-Agent", ignoreCase = true) }
+        ?.value
+        ?.takeIf { it.isNotBlank() }
+        ?: DEFAULT_USER_AGENT
+    val referer = link.referer.ifBlank {
+        link.headers.entries
+            .firstOrNull { it.key.trim().equals("Referer", ignoreCase = true) }
+            ?.value
+            .orEmpty()
+    }
+    val wrapped = LocalStreamProxy.wrapUrl(url, referer, ua)
+    return if (wrapped == url) link else link.copy(url = wrapped)
 }
 
 private fun buildMediaItem(link: StreamLink): MediaItem {
