@@ -37,9 +37,12 @@ The app has `minSdk` 26 and `targetSdk` 34.
 
 1. Push this project to a GitHub repository on the `main` branch.
 2. Open the repository on GitHub and go to the **Actions** tab.
-3. Select **Build Debug APK** and click **Run workflow** (or just push a commit to `main`).
-4. Wait for the workflow to finish. It runs `./gradlew assembleDebug`.
-5. Download the `streamcore-debug-apk` artifact. It contains `app-debug.apk`.
+3. Select **Build Debug and Release APKs** and click **Run workflow** (or just push a commit to `main`).
+4. Wait for the workflow to finish. It runs `./gradlew assembleDebug assembleRelease`.
+5. Download the `streamcore-debug-apk` artifact (`app-debug.apk`) or the
+   `streamcore-release-apk` artifact (`app-release.apk`, minified with R8).
+   If the optional `RELEASE_KEYSTORE_BASE64` secret is missing, the release APK
+   uses the debug signing key.
 6. Copy the APK to an Android device and install it. Allow installs from unknown
    browsers or file managers when Android asks.
 
@@ -51,15 +54,19 @@ The workflow file is at `.github/workflows/build-apk.yml`.
 export JAVA_HOME=/path/to/jdk17
 export ANDROID_HOME=/path/to/android-sdk
 ./gradlew assembleDebug
+./gradlew assembleRelease
 ```
 
 The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
+The minified release APK is written to `app/build/outputs/apk/release/app-release.apk`.
 
 ## Host the Sample Community Repository
 
-The `sample-repo/` folder contains a ready-to-host repository with one add-on:
-**Internet Archive**. It streams public-domain classic movies, cartoons, and
-sci-fi or horror films from `archive.org`. No API key is needed.
+The `sample-repo/` folder contains a ready-to-host repository with two add-ons:
+**Internet Archive** streams public-domain classic movies, cartoons, and sci-fi
+or horror films from `archive.org`. **Stream Hub** merges trending movies, popular
+series, Hindi and regional films, anime, and live TV into one native catalog and
+resolves streams without opening any website. No API key is needed.
 
 ### 1. Replace the placeholders
 
@@ -160,7 +167,19 @@ Available helpers inside the script:
 - `jsoupSelect(html, cssQuery)` returns matched elements as a JSON string.
 
 Data shapes match `app/src/main/java/com/streamcore/app/engine/AddonModels.kt`.
-Each add-on call runs in an isolated WebView with a 15 second timeout.
+Each add-on call runs in an isolated WebView with a 30 second timeout.
+
+### Shortcodes, Nested Repositories, and Stremio Add-Ons
+
+**Add Repository** accepts a full URL or one of the built-in shortcodes:
+`phisherrepo`, `csx`, `cncverse`, `megarepo`, `yuzono`, and `salmanbappi`.
+Nested `pluginLists` are followed automatically, and CloudStream `.cs3` entries
+and Aniyomi extensions are labeled instead of failing silently.
+
+Any `manifest.json` URL (or `stremio://` link) is detected as a Stremio add-on
+and runs natively through its catalog, meta, and stream endpoints. The
+**Stremio Add-Ons** card has one-tap presets for Anime Kitsu, Cyberflix Catalog,
+MediaFusion, and Torrentio, plus a field for any custom manifest URL.
 
 ## Downloads and Offline Playback
 
@@ -193,8 +212,18 @@ sample-repo/                  Ready-to-host sample repository
 
 ## Notes
 
-- The debug APK is not signed for release distribution. Configure a release
-  keystore before publishing to an app store.
-- `usesCleartextTraffic` is enabled so community add-ons can use HTTP sources.
+- The release build uses R8 shrinking, resource shrinking, class repackaging,
+  and debug log stripping. It is signed with the debug key unless a release
+  keystore is supplied through the `RELEASE_KEYSTORE` environment variables.
+- Cleartext HTTP is disabled outside `localhost` and `127.0.0.1` by
+  `res/xml/network_security_config.xml`. Only system CAs are trusted, so
+  user-installed proxy certificates are rejected.
+- The shared `OkHttpClient` uses Cloudflare DNS-over-HTTPS (`1.1.1.1` and
+  `1.0.0.1` bootstrap) with a system-DNS fallback.
+- Built-in repository URLs, shortcodes, presets, and directory endpoints are
+  XOR-encoded in `SecurityVault.kt` and decoded only in memory.
+- Home and Search merge all enabled sources into unified categories, and the
+  player shows generic `Server 1`, `Server 2`, ... labels with automatic
+  fallback to the next server when one fails.
 - The sample Internet Archive add-on only uses public-domain collections on
   `archive.org`.

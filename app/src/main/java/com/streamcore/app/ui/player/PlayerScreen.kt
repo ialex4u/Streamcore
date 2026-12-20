@@ -307,7 +307,6 @@ fun PlayerScreen(
     var positionMs by remember { mutableLongStateOf(0L) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var currentTracks by remember { mutableStateOf<Tracks?>(null) }
-    var playerError by remember { mutableStateOf<String?>(null) }
 
     var controlsVisible by remember { mutableStateOf(true) }
     var interactionTick by remember { mutableIntStateOf(0) }
@@ -384,6 +383,7 @@ fun PlayerScreen(
 
             override fun onPlaybackStateChanged(newState: Int) {
                 playbackState = newState
+                if (newState == Player.STATE_READY) viewModel.clearNotice()
                 if (newState == Player.STATE_ENDED) saveCurrent()
             }
 
@@ -392,9 +392,9 @@ fun PlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                playerError = error.message?.takeIf { it.isNotBlank() }
-                    ?: "Playback failed (${error.errorCodeName})."
+                // Fall back silently to the next server. Raw error text is never shown.
                 controlsVisible = true
+                viewModel.onPlaybackError()
             }
         }
         exoPlayer.addListener(listener)
@@ -451,12 +451,19 @@ fun PlayerScreen(
         onDispose { app.unregisterActivityLifecycleCallbacks(callbacks) }
     }
 
+    // Hide the masked server notice after a short delay.
+    LaunchedEffect(state.notice) {
+        if (state.notice != null) {
+            delay(4000L)
+            viewModel.clearNotice()
+        }
+    }
+
     val request = state.playRequest
     LaunchedEffect(request?.id) {
         val activeRequest = request ?: return@LaunchedEffect
         linkHolder.link = activeRequest.link
         audioOverride = false
-        playerError = null
         scrubPosition = null
         exoPlayer.setMediaItem(buildMediaItem(activeRequest.link))
         exoPlayer.prepare()
@@ -630,7 +637,7 @@ fun PlayerScreen(
 
         // Buffering spinner while the HUD is hidden.
         if (
-            !state.isLoading && state.error == null && playerError == null &&
+            !state.isLoading && state.error == null &&
             !controlsVisible && playbackState == Player.STATE_BUFFERING
         ) {
             CircularProgressIndicator(
@@ -709,6 +716,26 @@ fun PlayerScreen(
 
         // Download confirmation pill.
         downloadNotice?.let { message ->
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 64.dp, start = 24.dp, end = 24.dp),
+                shape = RoundedCornerShape(50),
+                color = Color.Black.copy(alpha = 0.8f),
+                contentColor = Color.White,
+            ) {
+                Text(
+                    text = message,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+
+        // Masked server fallback notice.
+        state.notice?.let { message ->
             Surface(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -839,58 +866,6 @@ fun PlayerScreen(
             }
         }
 
-        // Playback error while a stream is already selected.
-        val playbackError = playerError
-        if (playbackError != null && !state.isLoading && state.error == null) {
-            PlayerPanel(modifier = Modifier.align(Alignment.Center)) {
-                Icon(
-                    imageVector = Icons.Default.Warning,
-                    contentDescription = null,
-                    tint = WarningAmber,
-                    modifier = Modifier.size(34.dp),
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    text = "Playback error",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary,
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = playbackError,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
-                    textAlign = TextAlign.Center,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = {
-                            playerError = null
-                            exoPlayer.prepare()
-                            exoPlayer.playWhenReady = true
-                            interactionTick++
-                        },
-                        shape = RoundedCornerShape(50),
-                    ) {
-                        Text(text = "Retry")
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            playerError = null
-                            controlsVisible = true
-                            activeSheet = PlayerSheet.SOURCES
-                        },
-                        shape = RoundedCornerShape(50),
-                    ) {
-                        Text(text = "Change source")
-                    }
-                }
-            }
-        }
-
         // Full HUD overlay.
         AnimatedVisibility(
             visible = controlsVisible && !locked && !state.isLoading && state.error == null,
@@ -938,17 +913,17 @@ fun PlayerScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                         val selectedLink = state.selectedLink
-                        val subtitleText = buildList {
-                            state.showTitle
-                                .takeIf { it.isNotBlank() && it != state.title }
-                                ?.let { add(it) }
-                            selectedLink?.let { link ->
-                                val source = link.source.ifBlank { link.name }
-                                if (source.isNotBlank()) add(source)
-                                if (link.quality.isNotBlank()) add(link.quality)
-                                add("Source ${state.selectedLinkIndex + 1}/${state.links.size}")
-                            }
-                        }.joinToString("  •  ")
+                        val serverText = selectedLink?.let { link ->
+                            listOfNotNull(
+                                displayQuality(link).takeIf { it.isNotBlank() },
+                                formatTag(link),
+                                "Server ${state.selectedLinkIndex + 1}/${state.links.size}",
+                            ).joinToString("  •  ")
+                        }
+                        val subtitleText = listOfNotNull(
+                            state.showTitle.takeIf { it.isNotBlank() && it != state.title },
+                            serverText,
+                        ).joinToString("  •  ")
                         if (subtitleText.isNotBlank()) {
                             Text(
                                 text = subtitleText,
@@ -1141,10 +1116,7 @@ fun PlayerScreen(
                                     }
                                     downloadNotice = result.fold(
                                         onSuccess = { "Download started. See Library -> Downloads." },
-                                        onFailure = { error ->
-                                            "Could not start the download: " +
-                                                (error.message?.takeIf { it.isNotBlank() } ?: "unknown error")
-                                        },
+                                        onFailure = { "Could not start the download." },
                                     )
                                     downloadNoticeStamp += 1
                                     interactionTick++
@@ -1487,28 +1459,41 @@ private fun SourcesSheetContent(
             modifier = Modifier.padding(bottom = 8.dp),
         )
         links.forEachIndexed { index, link ->
-            val title = link.name.ifBlank { link.source.ifBlank { "Source ${index + 1}" } }
             val parts = buildList {
-                if (link.source.isNotBlank() && !link.source.equals(title, ignoreCase = true)) {
-                    add(link.source)
-                }
-                if (link.quality.isNotBlank()) add(link.quality)
-                add(
-                    when {
-                        link.isM3u8 || link.url.contains(".m3u8", ignoreCase = true) -> "HLS"
-                        link.isDash || link.url.contains(".mpd", ignoreCase = true) -> "DASH"
-                        else -> "Direct"
-                    },
-                )
-                if (link.headers.isNotEmpty()) add("Protected")
+                displayQuality(link).takeIf { it.isNotBlank() }?.let { add(it) }
+                add(formatTag(link))
             }
             SheetRow(
-                title = title,
+                title = "Server ${index + 1}",
                 subtitle = parts.joinToString(" • "),
                 selected = index == selectedIndex,
                 onClick = { onSelect(index) },
             )
         }
+    }
+}
+
+private fun displayQuality(link: StreamLink): String {
+    val text = "${link.quality} ${link.name} ${link.url}".lowercase(Locale.ROOT)
+    return when {
+        text.contains("2160") || text.contains("4k") -> "2160p"
+        text.contains("1440") -> "1440p"
+        text.contains("1080") || text.contains("fhd") -> "1080p"
+        text.contains("720") -> "720p"
+        text.contains("480") -> "480p"
+        text.contains("360") -> "360p"
+        else -> link.quality.trim().takeIf { token ->
+            token.isNotEmpty() && token.matches(Regex("(?i)(auto|hd|sd|fhd|uhd|4k|\\d{3,4}p)"))
+        }.orEmpty()
+    }
+}
+
+private fun formatTag(link: StreamLink): String {
+    val cleanUrl = link.url.substringBefore('#').substringBefore('?').lowercase(Locale.ROOT)
+    return when {
+        link.isM3u8 || cleanUrl.contains(".m3u8") -> "HLS"
+        link.isDash || cleanUrl.contains(".mpd") -> "DASH"
+        else -> "MP4"
     }
 }
 

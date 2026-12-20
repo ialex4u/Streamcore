@@ -11,6 +11,7 @@ import com.streamcore.app.data.InstalledAddonEntity
 import com.streamcore.app.data.WatchHistoryEntity
 import com.streamcore.app.data.isDirectDownloadable
 import com.streamcore.app.data.toAddonManifest
+import com.streamcore.app.engine.ContentUnifier
 import com.streamcore.app.engine.EpisodeItem
 import com.streamcore.app.engine.MediaDetails
 import com.streamcore.app.ui.components.episodeLabel
@@ -138,8 +139,10 @@ class DetailsViewModel(application: Application) : AndroidViewModel(application)
                         it.copy(
                             details = null,
                             isLoading = false,
-                            error = error.message?.takeIf { message -> message.isNotBlank() }
-                                ?: "Could not load details for this title.",
+                            error = ContentUnifier.maskErrorMessage(
+                                error.message,
+                                "Could not load details for this title.",
+                            ),
                         )
                     }
                 },
@@ -232,8 +235,10 @@ class DetailsViewModel(application: Application) : AndroidViewModel(application)
                     _uiState.update {
                         it.copy(
                             resolvingEpisodeKey = null,
-                            linkError = error.message?.takeIf { message -> message.isNotBlank() }
-                                ?: "Could not load stream links.",
+                            linkError = ContentUnifier.maskErrorMessage(
+                                error.message,
+                                "Could not load stream links.",
+                            ),
                         )
                     }
                 },
@@ -338,8 +343,10 @@ class DetailsViewModel(application: Application) : AndroidViewModel(application)
                     _uiState.update {
                         it.copy(
                             downloadingEpisodeKey = null,
-                            downloadError = error.message?.takeIf { message -> message.isNotBlank() }
-                                ?: "Could not load stream links for download.",
+                            downloadError = ContentUnifier.maskErrorMessage(
+                                error.message,
+                                "Could not load stream links for download.",
+                            ),
                         )
                     }
                 },

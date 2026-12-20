@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import com.streamcore.app.StreamCoreApp
 import com.streamcore.app.data.InstalledAddonEntity
 import com.streamcore.app.data.toAddonManifest
+import com.streamcore.app.engine.ContentCategory
+import com.streamcore.app.engine.ContentUnifier
 import com.streamcore.app.engine.MediaItem
 import com.streamcore.app.engine.TvType
 import kotlinx.coroutines.FlowPreview
@@ -22,21 +24,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicLong
 
-data class AddonSearchGroup(
-    val addonId: String,
-    val addonName: String,
-    val items: List<MediaItem>,
-    val error: String? = null,
-)
-
 data class SearchUiState(
     val query: String = "",
     val filter: TvType? = null,
-    val globalSearch: Boolean = false,
+    val globalSearch: Boolean = true,
     val enabledAddons: List<InstalledAddonEntity> = emptyList(),
     val activeAddon: InstalledAddonEntity? = null,
     val results: List<MediaItem> = emptyList(),
-    val groups: List<AddonSearchGroup> = emptyList(),
+    val groups: List<ContentCategory> = emptyList(),
     val isSearching: Boolean = false,
     val error: String? = null,
 )
@@ -44,8 +39,6 @@ data class SearchUiState(
 private data class SearchInputs(
     val query: String,
     val filter: TvType?,
-    val globalSearch: Boolean,
-    val activeAddonId: String,
     val addons: List<InstalledAddonEntity>,
 )
 
@@ -56,7 +49,6 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
 
     private val queryFlow = MutableStateFlow("")
     private val filterFlow = MutableStateFlow<TvType?>(null)
-    private val globalFlow = MutableStateFlow(false)
     private val searchGeneration = AtomicLong(0L)
 
     private val _uiState = MutableStateFlow(SearchUiState())
@@ -67,17 +59,9 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
             combine(
                 queryFlow.debounce(400L),
                 filterFlow,
-                globalFlow,
-                app.settingsDataStore.settings,
                 addonDao.observeEnabled(),
-            ) { query, filter, global, settings, addons ->
-                SearchInputs(
-                    query = query,
-                    filter = filter,
-                    globalSearch = global,
-                    activeAddonId = settings.activeAddonId,
-                    addons = addons,
-                )
+            ) { query, filter, addons ->
+                SearchInputs(query = query, filter = filter, addons = addons)
             }.collectLatest { inputs ->
                 runSearch(inputs)
             }
@@ -94,22 +78,19 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
         filterFlow.value = value
     }
 
-    fun setGlobalSearch(enabled: Boolean) {
-        _uiState.update { it.copy(globalSearch = enabled) }
-        globalFlow.value = enabled
-    }
-
+    /**
+     * Searches every enabled source at once and merges the results into unified categories.
+     */
     private suspend fun runSearch(inputs: SearchInputs) {
         val generation = searchGeneration.incrementAndGet()
         val query = inputs.query.trim()
         val enabled = inputs.addons
-        val active = enabled.firstOrNull { it.id == inputs.activeAddonId } ?: enabled.firstOrNull()
 
         if (query.isEmpty()) {
             _uiState.update { current ->
                 current.copy(
                     enabledAddons = enabled,
-                    activeAddon = active,
+                    activeAddon = enabled.firstOrNull(),
                     results = emptyList(),
                     groups = emptyList(),
                     isSearching = false,
@@ -127,7 +108,7 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
                     results = emptyList(),
                     groups = emptyList(),
                     isSearching = false,
-                    error = "No enabled add-ons. Install or enable one in Extensions.",
+                    error = "No enabled sources. Add or enable a source in Extensions.",
                 )
             }
             return
@@ -139,92 +120,47 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 current.copy(
                     enabledAddons = enabled,
-                    activeAddon = active,
+                    activeAddon = enabled.firstOrNull(),
                     isSearching = true,
                     error = null,
-                    results = if (inputs.globalSearch) emptyList() else current.results,
-                    groups = if (inputs.globalSearch) current.groups else emptyList(),
                 )
             }
         }
 
-        if (inputs.globalSearch) {
-            val groups = coroutineScope {
-                enabled.map { addon ->
-                    async {
-                        val result = app.addonRuntime.search(
-                            addon = addon.toAddonManifest(),
-                            query = query,
-                            cachedScript = addon.cachedScript.ifBlank { null },
-                        )
-                        result.fold(
-                            onSuccess = { items ->
-                                AddonSearchGroup(
-                                    addonId = addon.id,
-                                    addonName = addon.name,
-                                    items = filterItems(items, inputs.filter),
-                                    error = null,
-                                )
-                            },
-                            onFailure = { error ->
-                                AddonSearchGroup(
-                                    addonId = addon.id,
-                                    addonName = addon.name,
-                                    items = emptyList(),
-                                    error = error.message?.takeIf { it.isNotBlank() } ?: "Search failed.",
-                                )
-                            },
-                        )
-                    }
-                }.awaitAll()
-            }
+        val results = coroutineScope {
+            enabled.map { addon ->
+                async {
+                    app.addonRuntime.search(
+                        addon = addon.toAddonManifest(),
+                        query = query,
+                        cachedScript = addon.cachedScript.ifBlank { null },
+                    )
+                }
+            }.awaitAll()
+        }
 
-            if (generation != searchGeneration.get()) return
+        if (generation != searchGeneration.get()) return
 
-            val visibleGroups = groups.filter { it.items.isNotEmpty() || it.error != null }
-            _uiState.update { current ->
-                current.copy(
-                    groups = visibleGroups,
-                    results = emptyList(),
-                    isSearching = false,
-                    error = if (visibleGroups.isEmpty()) "No results found across enabled add-ons." else null,
-                )
-            }
+        val anySuccess = results.any { it.isSuccess }
+        val merged = results.mapNotNull { it.getOrNull() }.flatten()
+        val filtered = if (inputs.filter == null) {
+            merged
         } else {
-            val selected = active ?: enabled.first()
-            val result = app.addonRuntime.search(
-                addon = selected.toAddonManifest(),
-                query = query,
-                cachedScript = selected.cachedScript.ifBlank { null },
-            )
+            merged.filter { it.type == inputs.filter }
+        }
+        val groups = ContentUnifier.unifySearch(filtered)
 
-            if (generation != searchGeneration.get()) return
-
-            result.fold(
-                onSuccess = { items ->
-                    _uiState.update { current ->
-                        current.copy(
-                            results = filterItems(items, inputs.filter),
-                            groups = emptyList(),
-                            isSearching = false,
-                            error = null,
-                        )
-                    }
-                },
-                onFailure = { error ->
-                    _uiState.update { current ->
-                        current.copy(
-                            results = emptyList(),
-                            groups = emptyList(),
-                            isSearching = false,
-                            error = error.message?.takeIf { it.isNotBlank() } ?: "Search failed.",
-                        )
-                    }
+        _uiState.update { current ->
+            current.copy(
+                results = groups.flatMap { it.items },
+                groups = groups,
+                isSearching = false,
+                error = if (!anySuccess) {
+                    "Search is unavailable right now. Please try again."
+                } else {
+                    null
                 },
             )
         }
     }
-
-    private fun filterItems(items: List<MediaItem>, filter: TvType?): List<MediaItem> =
-        if (filter == null) items else items.filter { it.type == filter }
 }

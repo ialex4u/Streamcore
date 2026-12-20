@@ -12,6 +12,8 @@ import com.streamcore.app.engine.RepositoryManager
 import com.streamcore.app.engine.RepositorySnapshot
 import com.streamcore.app.engine.displayName
 import com.streamcore.app.engine.identityKey
+import com.streamcore.app.engine.isStremio
+import com.streamcore.app.engine.nativeOnlyLabel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,6 +24,7 @@ import kotlinx.coroutines.launch
 
 data class ExtensionsUiState(
     val repoUrlInput: String = "",
+    val stremioUrlInput: String = "",
     val repositories: List<RepoEntity> = emptyList(),
     val installedAddons: List<InstalledAddonEntity> = emptyList(),
     val catalog: List<AddonManifest> = emptyList(),
@@ -82,10 +85,45 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun addRepository() {
-        val rawUrl = _uiState.value.repoUrlInput.trim()
+        addRepositoryRaw(
+            rawUrl = _uiState.value.repoUrlInput.trim(),
+            clearRepoInput = true,
+            clearStremioInput = false,
+            emptyMessage = "Paste a repo.json URL, manifest.json URL, or shortcode first.",
+        )
+    }
+
+    fun setStremioUrlInput(value: String) {
+        _uiState.update { it.copy(stremioUrlInput = value) }
+    }
+
+    fun addStremioPreset(url: String) {
+        addRepositoryRaw(
+            rawUrl = url.trim(),
+            clearRepoInput = false,
+            clearStremioInput = false,
+            emptyMessage = "Paste a Stremio manifest.json URL first.",
+        )
+    }
+
+    fun addCustomStremio() {
+        addRepositoryRaw(
+            rawUrl = _uiState.value.stremioUrlInput.trim(),
+            clearRepoInput = false,
+            clearStremioInput = true,
+            emptyMessage = "Paste a Stremio manifest.json URL first.",
+        )
+    }
+
+    private fun addRepositoryRaw(
+        rawUrl: String,
+        clearRepoInput: Boolean,
+        clearStremioInput: Boolean,
+        emptyMessage: String,
+    ) {
         if (rawUrl.isEmpty()) {
             _uiState.update {
-                it.copy(error = "Paste a repo.json URL first.", message = null)
+                it.copy(error = emptyMessage, message = null)
             }
             return
         }
@@ -100,9 +138,10 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
                         RepositoryManager.normalizeRepositoryUrl(rawUrl)
                     }.getOrDefault(rawUrl)
                     val repoErrors = snapshot.errors.filter { it.url == normalized }
-                    _uiState.update {
-                        it.copy(
-                            repoUrlInput = "",
+                    _uiState.update { current ->
+                        current.copy(
+                            repoUrlInput = if (clearRepoInput) "" else current.repoUrlInput,
+                            stremioUrlInput = if (clearStremioInput) "" else current.stremioUrlInput,
                             isRefreshing = false,
                             message = if (repoErrors.isEmpty()) {
                                 "Repository added."
@@ -212,13 +251,28 @@ class ExtensionsViewModel(application: Application) : AndroidViewModel(applicati
         val key = addon.identityKey
         if (key.isBlank()) return
 
+        val nativeLabel = addon.nativeOnlyLabel
+        if (nativeLabel != null) {
+            _uiState.update {
+                it.copy(
+                    error = "${addon.displayName} is $nativeLabel. StreamCore cannot install it.",
+                    message = null,
+                )
+            }
+            return
+        }
+
         viewModelScope.launch {
             _uiState.update {
                 it.copy(busyAddonIds = it.busyAddonIds + key, error = null, message = null)
             }
 
             val existing = findInstalled(addon, _uiState.value.installedAddons)
-            val scriptResult = app.repositoryManager.downloadScript(addon.scriptUrl)
+            val scriptResult = if (addon.isStremio) {
+                app.repositoryManager.downloadStremioManifest(addon.scriptUrl)
+            } else {
+                app.repositoryManager.downloadScript(addon.scriptUrl)
+            }
 
             scriptResult.fold(
                 onSuccess = { script ->

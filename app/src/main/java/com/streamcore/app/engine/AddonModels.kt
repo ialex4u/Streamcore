@@ -15,6 +15,7 @@ import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.Locale
 
 /**
@@ -49,13 +50,86 @@ data class AddonManifest(
     val baseUrl: String = "",
     val scriptUrl: String = "",
     val url: String = "",
+    val pkg: String = "",
+    val apk: String = "",
+    val icon: String = "",
+    val versionName: String = "",
 )
 
 val AddonManifest.identityKey: String
-    get() = id.ifBlank { internalName }.ifBlank { scriptUrl }.trim().lowercase(Locale.ROOT)
+    get() = id.ifBlank { internalName }.ifBlank { pkg }.ifBlank { scriptUrl }.trim().lowercase(Locale.ROOT)
 
 val AddonManifest.displayName: String
     get() = name.ifBlank { internalName }.ifBlank { id }.ifBlank { "Unnamed add-on" }
+
+private fun AddonManifest.primaryLink(): String = scriptUrl.ifBlank { url }.trim()
+
+private fun String.withoutQueryOrFragment(): String =
+    substringBefore('?').substringBefore('#').trimEnd('/')
+
+/**
+ * True when the add-on is a compiled CloudStream .cs3 binary instead of a JavaScript file.
+ */
+val AddonManifest.isCs3: Boolean
+    get() = primaryLink().withoutQueryOrFragment().endsWith(".cs3", ignoreCase = true)
+
+/**
+ * True when the add-on is served by a Stremio add-on manifest.json endpoint.
+ */
+val AddonManifest.isStremio: Boolean
+    get() {
+        val link = primaryLink()
+        return link.startsWith("stremio://", ignoreCase = true) ||
+            link.withoutQueryOrFragment().endsWith("/manifest.json", ignoreCase = true)
+    }
+
+/**
+ * True when the entry describes an Aniyomi extension APK, which has no JavaScript script.
+ */
+val AddonManifest.isAniyomi: Boolean
+    get() = scriptUrl.isBlank() && url.isBlank() && apk.isNotBlank()
+
+/**
+ * Non-null when the add-on is a native binary that StreamCore cannot run.
+ * The value is the label shown in the Extensions UI.
+ */
+val AddonManifest.nativeOnlyLabel: String?
+    get() = when {
+        isCs3 -> "CS3 Native (Requires JS Port)"
+        isAniyomi -> "Aniyomi Native (Not Supported)"
+        else -> null
+    }
+
+val AddonManifest.versionLabel: String
+    get() = versionName.ifBlank { version.toString() }
+
+/**
+ * True for raw URLs that point at a Stremio add-on manifest.json file.
+ */
+fun isStremioManifestUrl(raw: String): Boolean {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return false
+    return trimmed.startsWith("stremio://", ignoreCase = true) ||
+        trimmed.withoutQueryOrFragment().endsWith("/manifest.json", ignoreCase = true)
+}
+
+/**
+ * Converts a stremio:// link or host/path value into a valid https manifest URL.
+ */
+fun normalizeStremioUrl(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    val candidate = when {
+        trimmed.startsWith("stremio://", ignoreCase = true) ->
+            "https://" + trimmed.substring("stremio://".length)
+
+        trimmed.startsWith("http://", ignoreCase = true) ||
+            trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+
+        else -> "https://$trimmed"
+    }
+    return candidate.toHttpUrlOrNull()?.toString()
+}
 
 @Serializable
 enum class TvType(val serialName: String) {

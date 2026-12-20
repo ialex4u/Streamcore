@@ -45,8 +45,8 @@ import kotlin.coroutines.resumeWithException
 
 private const val BRIDGE_NAME = "StreamCoreBridge"
 private const val MAX_SCRIPT_BYTES = 4 * 1024 * 1024
-private const val HTTP_TIMEOUT_SECONDS = 10L
-private const val HTTP_CALL_TIMEOUT_SECONDS = 12L
+private const val HTTP_TIMEOUT_SECONDS = 12L
+private const val HTTP_CALL_TIMEOUT_SECONDS = 20L
 private const val DEFAULT_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36 StreamCore/1.0"
 private const val EMPTY_RESULT_PAYLOAD = "{\"ok\":false,\"error\":\"The add-on returned an empty result\"}"
@@ -110,6 +110,8 @@ class AddonRuntime(
         .callTimeout(HTTP_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .build()
 
+    private val stremioRuntime = StremioRuntime(client)
+
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -119,8 +121,10 @@ class AddonRuntime(
     suspend fun getMainPage(
         addon: AddonManifest,
         cachedScript: String? = null,
-    ): Result<List<HomeSection>> =
-        execute(
+    ): Result<List<HomeSection>> {
+        nativeOnlyError(addon)?.let { return Result.failure(it) }
+        if (addon.isStremio) return stremioRuntime.getMainPage(addon, cachedScript)
+        return execute(
             addon = addon,
             method = "getMainPage",
             args = buildJsonArray { add(addonJson(addon)) },
@@ -130,13 +134,16 @@ class AddonRuntime(
                 section.copy(items = section.items.map { it.withAddonId(addon) })
             }
         }
+    }
 
     suspend fun search(
         addon: AddonManifest,
         query: String,
         cachedScript: String? = null,
-    ): Result<List<MediaItem>> =
-        execute(
+    ): Result<List<MediaItem>> {
+        nativeOnlyError(addon)?.let { return Result.failure(it) }
+        if (addon.isStremio) return stremioRuntime.search(addon, query, cachedScript)
+        return execute(
             addon = addon,
             method = "search",
             args = buildJsonArray {
@@ -147,13 +154,16 @@ class AddonRuntime(
         ) { data ->
             decodeList<MediaItem>(data).map { it.withAddonId(addon) }
         }
+    }
 
     suspend fun load(
         addon: AddonManifest,
         url: String,
         cachedScript: String? = null,
-    ): Result<MediaDetails> =
-        execute(
+    ): Result<MediaDetails> {
+        nativeOnlyError(addon)?.let { return Result.failure(it) }
+        if (addon.isStremio) return stremioRuntime.load(addon, url, cachedScript)
+        return execute(
             addon = addon,
             method = "load",
             args = buildJsonArray {
@@ -164,13 +174,16 @@ class AddonRuntime(
         ) { data ->
             decodeDetails(data)
         }
+    }
 
     suspend fun loadLinks(
         addon: AddonManifest,
         episodeData: String,
         cachedScript: String? = null,
-    ): Result<List<StreamLink>> =
-        execute(
+    ): Result<List<StreamLink>> {
+        nativeOnlyError(addon)?.let { return Result.failure(it) }
+        if (addon.isStremio) return stremioRuntime.loadLinks(addon, episodeData, cachedScript)
+        return execute(
             addon = addon,
             method = "loadLinks",
             args = buildJsonArray {
@@ -181,6 +194,12 @@ class AddonRuntime(
         ) { data ->
             decodeList<StreamLink>(data)
         }
+    }
+
+    private fun nativeOnlyError(addon: AddonManifest): AddonExecutionException? {
+        val label = addon.nativeOnlyLabel ?: return null
+        return AddonExecutionException("${addon.displayName} is $label. StreamCore cannot run it.")
+    }
 
     private suspend fun <T> execute(
         addon: AddonManifest,
@@ -467,9 +486,9 @@ class AddonRuntime(
     }
 
     companion object {
-        const val TIMEOUT_MILLIS = 15_000L
+        const val TIMEOUT_MILLIS = 30_000L
 
-        fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder().build()
+        fun defaultHttpClient(): OkHttpClient = NetworkClient.shared
     }
 }
 

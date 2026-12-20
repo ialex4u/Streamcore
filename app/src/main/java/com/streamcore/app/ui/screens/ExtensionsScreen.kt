@@ -47,7 +47,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.streamcore.app.data.InstalledAddonEntity
 import com.streamcore.app.data.RepoEntity
 import com.streamcore.app.engine.AddonManifest
+import com.streamcore.app.engine.RepositoryManager
+import com.streamcore.app.engine.SecurityVault
 import com.streamcore.app.engine.identityKey
+import com.streamcore.app.engine.isStremio
+import com.streamcore.app.engine.nativeOnlyLabel
+import com.streamcore.app.engine.versionLabel
 import com.streamcore.app.ui.components.EmptyState
 import com.streamcore.app.ui.components.GlassCard
 import com.streamcore.app.ui.components.LoadingCard
@@ -116,6 +121,16 @@ fun ExtensionsScreen(
                 value = state.repoUrlInput,
                 onValueChange = viewModel::setRepoUrlInput,
                 onAdd = viewModel::addRepository,
+                isRefreshing = state.isRefreshing,
+            )
+        }
+
+        item {
+            StremioAddonsCard(
+                value = state.stremioUrlInput,
+                onValueChange = viewModel::setStremioUrlInput,
+                onAdd = viewModel::addCustomStremio,
+                onPreset = viewModel::addStremioPreset,
                 isRefreshing = state.isRefreshing,
             )
         }
@@ -254,12 +269,22 @@ private fun AddRepositoryCard(
             style = MaterialTheme.typography.titleMedium,
             color = TextPrimary,
         )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "Paste a repo.json URL, a Stremio manifest.json URL, or a shortcode: " +
+                RepositoryManager.REPOSITORY_SHORTCODES.keys.joinToString(", ") + ".",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+        )
         Spacer(modifier = Modifier.height(8.dp))
         OutlinedTextField(
             value = value,
             onValueChange = onValueChange,
             modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text(text = "https://example.com/repo.json") },
+            placeholder = {
+                val sample = remember { SecurityVault.repositoryShortcodeNames().firstOrNull().orEmpty() }
+                Text(text = "$sample or https://example.com/repo.json")
+            },
             singleLine = true,
             shape = RoundedCornerShape(16.dp),
             colors = extensionsFieldColors(),
@@ -288,6 +313,70 @@ private fun AddRepositoryCard(
                 Spacer(modifier = Modifier.width(6.dp))
             }
             Text(text = if (isRefreshing) "Working…" else "Add Repository")
+        }
+    }
+}
+
+@Composable
+private fun StremioAddonsCard(
+    value: String,
+    onValueChange: (String) -> Unit,
+    onAdd: () -> Unit,
+    onPreset: (String) -> Unit,
+    isRefreshing: Boolean,
+) {
+    val presets = remember { SecurityVault.stremioPresets() }
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(16.dp),
+    ) {
+        Text(
+            text = "Stremio Add-Ons",
+            style = MaterialTheme.typography.titleMedium,
+            color = TextPrimary,
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "Add MediaFusion, Torrentio, or any Stremio add-on with its manifest.json URL. " +
+                "Tap a preset to add it in one step.",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            presets.forEach { (name, url) ->
+                OutlinedButton(
+                    onClick = { onPreset(url) },
+                    enabled = !isRefreshing,
+                    shape = RoundedCornerShape(50),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                ) {
+                    Text(text = name)
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(10.dp))
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = { Text(text = "https://…/manifest.json") },
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            colors = extensionsFieldColors(),
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Button(
+            onClick = onAdd,
+            enabled = !isRefreshing && value.isNotBlank(),
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(50),
+            contentPadding = PaddingValues(vertical = 12.dp),
+        ) {
+            Text(text = "Add Stremio Add-On")
         }
     }
 }
@@ -369,6 +458,7 @@ private fun CatalogAddonCard(
     onToggleEnabled: (InstalledAddonEntity, Boolean) -> Unit,
     onUninstall: (InstalledAddonEntity) -> Unit,
 ) {
+    val nativeLabel = addon.nativeOnlyLabel
     GlassCard(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(14.dp),
@@ -392,7 +482,7 @@ private fun CatalogAddonCard(
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    TagPill(text = "v${addon.version}", color = TextSecondary)
+                    TagPill(text = "v${addon.versionLabel}", color = TextSecondary)
                 }
                 if (addon.authors.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(2.dp))
@@ -414,12 +504,23 @@ private fun CatalogAddonCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                if (nativeLabel != null) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = nativeLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ErrorRed,
+                    )
+                }
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (addon.isStremio) {
+                        TagPill(text = "Stremio Add-On", color = CyanHighlight)
+                    }
                     addon.tvTypes.take(4).forEach { type ->
                         TagPill(text = typeLabel(type))
                     }
@@ -447,28 +548,39 @@ private fun CatalogAddonCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (installed == null) {
-                Button(
-                    onClick = onInstall,
-                    enabled = !isBusy,
-                    shape = RoundedCornerShape(50),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                ) {
-                    if (isBusy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            color = Color.White,
-                            strokeWidth = 2.dp,
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
+                if (nativeLabel != null) {
+                    OutlinedButton(
+                        onClick = {},
+                        enabled = false,
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    ) {
+                        Text(text = "Not installable")
                     }
-                    Text(text = "Install")
+                } else {
+                    Button(
+                        onClick = onInstall,
+                        enabled = !isBusy,
+                        shape = RoundedCornerShape(50),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    ) {
+                        if (isBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                color = Color.White,
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                        }
+                        Text(text = "Install")
+                    }
                 }
             } else {
                 if (addon.version > installed.version) {

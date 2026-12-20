@@ -17,5 +17,25 @@
     "language": "en",
     "baseUrl": "https://archive.org",
     "scriptUrl": "https://raw.githubusercontent.com/ialex4u/Streamcore/main/sample-repo/internet-archive.js"
+  },
+  {
+    "id": "stream-hub",
+    "name": "Stream Hub",
+    "internalName": "stream-hub",
+    "version": 1,
+    "description": "Native multi-source catalog with trending movies, popular series, Hindi and regional films, anime, and live TV. Resolves streams silently without opening any website.",
+    "authors": [
+      "StreamCore Community"
+    ],
+    "tvTypes": [
+      "Movie",
+      "TvSeries",
+      "Anime",
+      "Live"
+    ],
+    "iconUrl": "",
+    "language": "en",
+    "baseUrl": "https://v3-cinemeta.strem.io",
+    "scriptUrl": "https://raw.githubusercontent.com/ialex4u/Streamcore/main/sample-repo/stream-hub.js"
   }
 ]

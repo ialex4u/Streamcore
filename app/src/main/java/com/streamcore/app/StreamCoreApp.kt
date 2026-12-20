@@ -5,6 +5,7 @@ import com.streamcore.app.data.AppDatabase
 import com.streamcore.app.data.DownloadTracker
 import com.streamcore.app.data.SettingsDataStore
 import com.streamcore.app.engine.AddonRuntime
+import com.streamcore.app.engine.AuthManager
 import com.streamcore.app.engine.RepositoryManager
 
 class StreamCoreApp : Application() {
@@ -20,6 +21,9 @@ class StreamCoreApp : Application() {
     lateinit var settingsDataStore: SettingsDataStore
         private set
 
+    lateinit var authManager: AuthManager
+        private set
+
     lateinit var downloadTracker: DownloadTracker
         private set
 
@@ -29,6 +33,7 @@ class StreamCoreApp : Application() {
         repositoryManager = RepositoryManager(this)
         addonRuntime = AddonRuntime(this)
         settingsDataStore = SettingsDataStore(this)
+        authManager = AuthManager(this)
         downloadTracker = DownloadTracker(this)
     }
 }

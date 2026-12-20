@@ -4,7 +4,6 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -33,9 +31,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -57,7 +59,6 @@ import coil3.compose.AsyncImage
 import coil3.compose.LocalPlatformContext
 import coil3.request.ImageRequest
 import coil3.request.crossfade
-import com.streamcore.app.data.InstalledAddonEntity
 import com.streamcore.app.data.WatchHistoryEntity
 import com.streamcore.app.engine.HomeSection
 import com.streamcore.app.engine.MediaItem
@@ -76,7 +77,6 @@ import com.streamcore.app.ui.components.typeLabel
 import com.streamcore.app.ui.theme.CyanHighlight
 import com.streamcore.app.ui.theme.GlassSurface
 import com.streamcore.app.ui.theme.OledBackground
-import com.streamcore.app.ui.theme.PrimaryAccent
 import com.streamcore.app.ui.theme.SuccessGreen
 import com.streamcore.app.ui.theme.TextPrimary
 import com.streamcore.app.ui.theme.TextSecondary
@@ -91,11 +91,11 @@ fun HomeScreen(
     viewModel: HomeViewModel = viewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
-    val activeAddon = state.activeAddon
+    val enabledAddons = state.installedAddons.filter { it.isEnabled }
     val heroItems = remember(state.sections) {
         state.sections
             .flatMap { it.items }
-            .filter { it.url.isNotBlank() }
+            .filter { it.url.isNotBlank() && it.addonId.isNotBlank() }
             .distinctBy { it.url }
             .take(5)
     }
@@ -109,31 +109,22 @@ fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
         item {
-            HomeHeader(
-                activeAddonName = activeAddon?.name,
-                onRefresh = viewModel::refresh,
-            )
+            HomeHeader(onRefresh = viewModel::refresh)
         }
 
-        if (state.installedAddons.any { it.isEnabled }) {
+        if (state.isBootstrapping) {
             item {
-                ProviderSwitcher(
-                    addons = state.installedAddons,
-                    activeAddon = activeAddon,
-                    onSelect = viewModel::selectAddon,
-                )
+                HomeSkeleton()
             }
-        }
-
-        if (state.installedAddons.isEmpty()) {
+        } else if (state.installedAddons.isEmpty()) {
             item {
                 OnboardingCard(onOpenExtensions = onOpenExtensions)
             }
-        } else if (activeAddon == null) {
+        } else if (enabledAddons.isEmpty()) {
             item {
                 EmptyState(
                     title = "No enabled add-ons",
-                    message = "Enable an installed add-on in Extensions, or install a new one from a repository.",
+                    message = "Enable an installed source in Extensions, or install a new one from a repository.",
                     actionLabel = "Open Extensions",
                     onAction = onOpenExtensions,
                 )
@@ -145,11 +136,7 @@ fun HomeScreen(
                         items = heroItems,
                         bookmarkedKeys = state.bookmarkedKeys,
                         onPlay = { item ->
-                            onPlay(
-                                item.addonId.ifBlank { activeAddon.id },
-                                item.url,
-                                item.title,
-                            )
+                            onPlay(item.addonId, item.url, item.title)
                         },
                         onToggleBookmark = viewModel::toggleBookmark,
                     )
@@ -167,7 +154,7 @@ fun HomeScreen(
 
             if (state.isLoading) {
                 item {
-                    LoadingCard(text = "Loading ${activeAddon.name}…")
+                    LoadingCard(text = "Loading your catalog…")
                 }
             }
 
@@ -180,7 +167,6 @@ fun HomeScreen(
             items(nonEmptySections) { section ->
                 SectionCarousel(
                     section = section,
-                    fallbackAddonId = activeAddon.id,
                     onOpenDetails = onOpenDetails,
                 )
             }
@@ -189,7 +175,7 @@ fun HomeScreen(
                 item {
                     EmptyState(
                         title = "Nothing here yet",
-                        message = "${activeAddon.name} returned an empty home page. Try another add-on or refresh.",
+                        message = "Your sources returned no titles. Refresh, or add more sources in Extensions.",
                     )
                 }
             }
@@ -198,10 +184,7 @@ fun HomeScreen(
 }
 
 @Composable
-private fun HomeHeader(
-    activeAddonName: String?,
-    onRefresh: () -> Unit,
-) {
+private fun HomeHeader(onRefresh: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -214,8 +197,7 @@ private fun HomeHeader(
             )
             Spacer(modifier = Modifier.height(3.dp))
             Text(
-                text = activeAddonName?.takeIf { it.isNotBlank() }?.let { "Browsing $it" }
-                    ?: "Your add-ons, one dark cinema.",
+                text = "Movies, series, anime, and live TV in one place.",
                 style = MaterialTheme.typography.bodySmall,
                 color = TextSecondary,
                 maxLines = 1,
@@ -233,47 +215,33 @@ private fun HomeHeader(
 }
 
 @Composable
-private fun ProviderSwitcher(
-    addons: List<InstalledAddonEntity>,
-    activeAddon: InstalledAddonEntity?,
-    onSelect: (String) -> Unit,
-) {
-    val enabled = addons.filter { it.isEnabled }
-    if (enabled.isEmpty()) return
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(50),
-        color = GlassSurface.copy(alpha = 0.95f),
-        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
-        shadowElevation = 8.dp,
-        tonalElevation = 0.dp,
-    ) {
-        Row(
-            modifier = Modifier
-                .horizontalScroll(rememberScrollState())
-                .padding(6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            enabled.forEach { addon ->
-                val selected = addon.id == activeAddon?.id
-                Surface(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .clickable { onSelect(addon.id) },
-                    shape = RoundedCornerShape(50),
-                    color = if (selected) PrimaryAccent else Color.Transparent,
-                    contentColor = if (selected) Color.White else TextSecondary,
-                ) {
-                    Text(
-                        text = addon.name.ifBlank { addon.id },
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        style = MaterialTheme.typography.labelLarge,
-                        maxLines = 1,
-                    )
-                }
-            }
+private fun HomeSkeleton() {
+    val transition = rememberInfiniteTransition(label = "home-skeleton")
+    val alpha by transition.animateFloat(
+        initialValue = 0.25f,
+        targetValue = 0.6f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "shimmer-alpha",
+    )
+    val brush = Brush.linearGradient(
+        colors = listOf(
+            Color.White.copy(alpha = alpha * 0.06f),
+            Color.White.copy(alpha = alpha * 0.16f),
+            Color.White.copy(alpha = alpha * 0.06f),
+        ),
+    )
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        repeat(3) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(180.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(brush),
+            )
         }
     }
 }
@@ -540,7 +508,6 @@ private fun ContinueWatchingRow(
 @Composable
 private fun SectionCarousel(
     section: HomeSection,
-    fallbackAddonId: String,
     onOpenDetails: (String, String) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -549,12 +516,7 @@ private fun SectionCarousel(
             items(section.items) { item ->
                 MediaCard(
                     item = item,
-                    onClick = {
-                        onOpenDetails(
-                            item.addonId.ifBlank { fallbackAddonId },
-                            item.url,
-                        )
-                    },
+                    onClick = { onOpenDetails(item.addonId, item.url) },
                     modifier = Modifier.width(132.dp),
                 )
             }
@@ -574,7 +536,7 @@ private fun HomeErrorCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Could not load this add-on",
+                    text = "Could not load content",
                     style = MaterialTheme.typography.titleMedium,
                     color = TextPrimary,
                 )

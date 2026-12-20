@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -47,6 +48,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.streamcore.app.data.DefaultQuality
 import com.streamcore.app.data.SeekStep
+import com.streamcore.app.StreamCoreApp
+import com.streamcore.app.engine.AuthType
 import com.streamcore.app.ui.components.GlassCard
 import com.streamcore.app.ui.components.NoticeCard
 import com.streamcore.app.ui.theme.CyanHighlight
@@ -72,6 +75,9 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = viewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    val app = LocalContext.current.applicationContext as StreamCoreApp
+    val authManager = app.authManager
+    val session by authManager.session.collectAsState()
     val exportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
@@ -114,6 +120,42 @@ fun SettingsScreen(
                     isError = state.error != null,
                     onDismiss = viewModel::clearNotice,
                 )
+            }
+        }
+
+        item {
+            SettingsSection(title = "ACCOUNT") {
+                val label = session?.identifier?.takeIf { it.isNotBlank() }
+                    ?: if (session?.authType == AuthType.GUEST) "Guest User" else "Guest User"
+                val display = if (session?.authType == AuthType.GUEST) "Guest User" else label
+                Text(
+                    text = display,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TextPrimary,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = if (session?.authType == AuthType.GUEST) "You are browsing as a guest." else "Signed in",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary,
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (session?.authType == AuthType.GUEST) {
+                        Button(
+                            onClick = { authManager.signOut() },
+                            shape = RoundedCornerShape(50),
+                        ) {
+                            Text(text = "Upgrade to Account")
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { authManager.signOut() },
+                        shape = RoundedCornerShape(50),
+                    ) {
+                        Text(text = "Sign Out")
+                    }
+                }
             }
         }
 

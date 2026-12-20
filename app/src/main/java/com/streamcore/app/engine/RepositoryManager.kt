@@ -24,8 +24,12 @@ import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.intOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -40,6 +44,8 @@ private val Context.streamCoreRepositoryStore: DataStore<Preferences> by prefere
 private val REPOSITORY_URLS_KEY = stringPreferencesKey("repository_urls")
 
 private const val MAX_DOCUMENT_CHARS = 8 * 1024 * 1024
+private const val MAX_REPOSITORY_DOCUMENTS = 80
+private const val MAX_NESTING_DEPTH = 5
 private const val HTTP_CONNECT_TIMEOUT_SECONDS = 10L
 private const val HTTP_READ_TIMEOUT_SECONDS = 20L
 private const val HTTP_CALL_TIMEOUT_SECONDS = 30L
@@ -220,6 +226,17 @@ class RepositoryManager(
     }
 
     /**
+     * Downloads and validates a Stremio manifest.json document so it can be cached in Room.
+     */
+    suspend fun downloadStremioManifest(manifestUrl: String): Result<String> = runCatching {
+        val canonical = normalizeStremioUrl(manifestUrl)
+            ?: throw IllegalArgumentException("Invalid Stremio manifest URL: $manifestUrl")
+        val text = fetchText(canonical)
+        StremioRuntime.parseAddonManifest(canonical, text)
+        text
+    }
+
+    /**
      * Saves repository URLs without fetching them. Existing URLs are kept.
      */
     suspend fun saveRepositoryUrls(urls: List<String>): Result<Unit> = runCatching {
@@ -271,38 +288,26 @@ class RepositoryManager(
 
     private suspend fun resolveRepository(repositoryUrl: String): RepositoryResult {
         return try {
-            val manifest = json.decodeFromString<RepoManifest>(fetchText(repositoryUrl))
-            val pluginListUrls = manifest.pluginLists
-                .map { resolveReference(repositoryUrl, it) }
-                .filter { it.isNotBlank() }
-                .distinct()
-
-            val errors = mutableListOf<String>()
-            val addons = mutableListOf<AddonManifest>()
-
-            for (pluginListUrl in pluginListUrls) {
-                if (pluginListUrl.toHttpUrlOrNull() == null) {
-                    errors += "Unsupported plugin list URL: $pluginListUrl"
-                    continue
-                }
-                try {
-                    addons += parsePluginList(fetchText(pluginListUrl))
-                } catch (cancellation: CancellationException) {
-                    throw cancellation
-                } catch (error: Exception) {
-                    errors += "Plugin list $pluginListUrl: ${error.message ?: error.javaClass.simpleName}"
-                }
+            if (isStremioManifestUrl(repositoryUrl)) {
+                val canonical = normalizeStremioUrl(repositoryUrl)
+                    ?: throw IOException("Invalid Stremio manifest URL: $repositoryUrl")
+                val text = fetchText(canonical)
+                val addon = StremioRuntime.parseAddonManifest(canonical, text)
+                return RepositoryResult.Success(
+                    ResolvedRepository(
+                        url = repositoryUrl,
+                        manifest = RepoManifest(
+                            name = addon.name,
+                            description = addon.description,
+                            manifestVersion = 1,
+                        ),
+                        pluginLists = emptyList(),
+                        addons = listOf(addon.normalized()).filter { it.isUsable() },
+                    ),
+                )
             }
 
-            RepositoryResult.Success(
-                ResolvedRepository(
-                    url = repositoryUrl,
-                    manifest = manifest,
-                    pluginLists = pluginListUrls,
-                    addons = addons.map { it.normalized() }.filter { it.isUsable() },
-                    errors = errors,
-                ),
-            )
+            RepositoryResult.Success(CrawlContext(repositoryUrl).run())
         } catch (cancellation: CancellationException) {
             throw cancellation
         } catch (error: Exception) {
@@ -312,6 +317,245 @@ class RepositoryManager(
                     message = error.message ?: error.javaClass.simpleName,
                 ),
             )
+        }
+    }
+
+    /**
+     * Walks a repository document and every nested repository or plugin list it points to.
+     * Supports repo.json, plugins.json, CS.json/CNC.json style manifests, Aniyomi
+     * index.min.json arrays, and Stremio manifest.json URLs found along the way.
+     */
+    private inner class CrawlContext(private val rootUrl: String) {
+        private val errors = mutableListOf<String>()
+        private val pluginLists = mutableListOf<String>()
+        private val addons = mutableListOf<AddonManifest>()
+        private val visited = mutableSetOf<String>()
+        private var rootName = ""
+        private var rootDescription = ""
+        private var rootManifest: RepoManifest? = null
+
+        suspend fun run(): ResolvedRepository {
+            processUrl(rootUrl, depth = 0, isRoot = true)
+            return ResolvedRepository(
+                url = rootUrl,
+                manifest = rootManifest ?: RepoManifest(
+                    name = rootName.ifBlank { deriveRepositoryName(rootUrl) },
+                    description = rootDescription,
+                    manifestVersion = 1,
+                ),
+                pluginLists = pluginLists.distinct(),
+                addons = addons.map { it.normalized() }.filter { it.isUsable() },
+                errors = errors.toList(),
+            )
+        }
+
+        private suspend fun processUrl(rawUrl: String, depth: Int, isRoot: Boolean = false) {
+            val url = resolveReference(rootUrl, rawUrl).trim()
+            if (url.isEmpty()) return
+            if (url.toHttpUrlOrNull() == null) {
+                errors += "Unsupported repository URL: $url"
+                return
+            }
+            if (!visited.add(url.lowercase(Locale.ROOT))) return
+            if (visited.size > MAX_REPOSITORY_DOCUMENTS) {
+                errors += "Stopped after $MAX_REPOSITORY_DOCUMENTS repository documents"
+                return
+            }
+            if (depth > MAX_NESTING_DEPTH) {
+                errors += "Nested repository is deeper than $MAX_NESTING_DEPTH levels: $url"
+                return
+            }
+
+            if (isStremioManifestUrl(url)) {
+                try {
+                    val text = fetchText(url)
+                    addons += StremioRuntime.parseAddonManifest(url, text)
+                } catch (cancellation: CancellationException) {
+                    throw cancellation
+                } catch (error: Exception) {
+                    errors += "Stremio add-on $url: ${error.message ?: error.javaClass.simpleName}"
+                }
+                return
+            }
+
+            val text = try {
+                fetchText(url)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Exception) {
+                if (isRoot) throw error
+                errors += "Repository $url: ${error.message ?: error.javaClass.simpleName}"
+                return
+            }
+
+            val element = try {
+                json.parseToJsonElement(text)
+            } catch (cancellation: CancellationException) {
+                throw cancellation
+            } catch (error: Exception) {
+                if (isRoot) {
+                    throw IOException("Invalid JSON in $url: ${error.message ?: "parse error"}")
+                }
+                errors += "Repository $url: invalid JSON"
+                return
+            }
+
+            processElement(element, url, depth, isRoot)
+        }
+
+        private suspend fun processElement(
+            element: JsonElement,
+            sourceUrl: String,
+            depth: Int,
+            isRoot: Boolean,
+        ) {
+            when (element) {
+                is JsonObject -> processObject(element, sourceUrl, depth, isRoot)
+                is JsonArray -> {
+                    for (entry in element) {
+                        when (entry) {
+                            is JsonObject -> {
+                                if (entry.containsKey("pluginLists") ||
+                                    entry.containsKey("repositories")
+                                ) {
+                                    processObject(entry, sourceUrl, depth, isRoot = false)
+                                } else {
+                                    parseAddonEntry(entry)?.let { addons += it }
+                                }
+                            }
+
+                            is JsonPrimitive -> if (entry.isString) {
+                                processUrl(entry.contentOrNull.orEmpty(), depth + 1)
+                            }
+
+                            else -> Unit
+                        }
+                    }
+                }
+
+                else -> if (isRoot) {
+                    throw IOException("Repository $sourceUrl does not contain a JSON object or array")
+                }
+            }
+        }
+
+        private suspend fun processObject(
+            obj: JsonObject,
+            sourceUrl: String,
+            depth: Int,
+            isRoot: Boolean,
+        ) {
+            val pluginListElements = obj["pluginLists"] as? JsonArray
+            val repositoryElements = obj["repositories"] as? JsonArray
+
+            if (pluginListElements != null || repositoryElements != null) {
+                val decoded = runCatching { json.decodeFromJsonElement<RepoManifest>(obj) }.getOrNull()
+                if (isRoot) {
+                    rootManifest = decoded
+                    rootName = decoded?.name.orEmpty().ifBlank { obj.stringField("name") }
+                    rootDescription = decoded?.description.orEmpty()
+                        .ifBlank { obj.stringField("description") }
+                }
+                val references = mutableListOf<String>()
+                pluginListElements?.forEach { entry ->
+                    if (entry is JsonPrimitive) {
+                        entry.contentOrNull?.takeIf { it.isNotBlank() }?.let { references += it }
+                    }
+                }
+                repositoryElements?.forEach { entry ->
+                    when (entry) {
+                        is JsonPrimitive ->
+                            entry.contentOrNull?.takeIf { it.isNotBlank() }?.let { references += it }
+
+                        is JsonObject -> entry.stringField("url")
+                            .takeIf { it.isNotBlank() }
+                            ?.let { references += it }
+
+                        else -> Unit
+                    }
+                }
+                for (reference in references) {
+                    val resolved = resolveReference(sourceUrl, reference)
+                    if (resolved.isNotBlank()) {
+                        pluginLists += resolved
+                    }
+                    processUrl(resolved, depth + 1)
+                }
+                return
+            }
+
+            val wrapper = (obj["plugins"] as? JsonArray) ?: (obj["addons"] as? JsonArray)
+            if (wrapper != null) {
+                for (entry in wrapper) {
+                    if (entry is JsonObject) {
+                        parseAddonEntry(entry)?.let { addons += it }
+                    }
+                }
+                return
+            }
+
+            if (looksLikeAddon(obj)) {
+                parseAddonEntry(obj)?.let { addons += it }
+                return
+            }
+
+            if (isRoot) {
+                throw IOException("Repository $sourceUrl has an unsupported schema")
+            }
+        }
+
+        private fun looksLikeAddon(obj: JsonObject): Boolean =
+            obj.containsKey("scriptUrl") ||
+                obj.containsKey("url") ||
+                obj.containsKey("apk") ||
+                obj.containsKey("internalName") ||
+                obj.containsKey("tvTypes") ||
+                obj.containsKey("pkg")
+
+        private fun parseAddonEntry(entry: JsonObject): AddonManifest? {
+            val decoded = runCatching { json.decodeFromJsonElement<AddonManifest>(entry) }.getOrNull()
+                ?: return null
+            val pkg = decoded.pkg.trim()
+            val apk = decoded.apk.trim()
+            val isAniyomiEntry = pkg.isNotBlank() && apk.isNotBlank() &&
+                decoded.scriptUrl.isBlank() && decoded.url.isBlank()
+            if (isAniyomiEntry) {
+                val sourceUrls = (entry["sources"] as? JsonArray).orEmpty().mapNotNull { element ->
+                    (element as? JsonObject)?.stringField("baseUrl")?.takeIf { it.isNotBlank() }
+                }
+                val code = (entry["code"] as? JsonPrimitive)?.let { primitive ->
+                    primitive.intOrNull ?: primitive.contentOrNull?.toIntOrNull()
+                }
+                val language = entry.stringField("lang").ifBlank { entry.stringField("language") }
+                val icon = entry.stringField("icon")
+                return decoded.copy(
+                    id = pkg,
+                    internalName = pkg,
+                    name = decoded.name.ifBlank { pkg },
+                    version = code?.takeIf { it > 0 } ?: decoded.version.takeIf { it > 0 } ?: 1,
+                    authors = decoded.authors.ifEmpty { listOf("Aniyomi Extension") },
+                    tvTypes = decoded.tvTypes.ifEmpty { listOf(TvType.Anime) },
+                    language = language.ifBlank { "en" },
+                    baseUrl = decoded.baseUrl.ifBlank { sourceUrls.firstOrNull().orEmpty() },
+                    iconUrl = decoded.iconUrl.ifBlank { icon },
+                    pkg = pkg,
+                    apk = apk,
+                )
+            }
+            if (!looksLikeAddon(entry)) return null
+            return decoded.copy(name = decoded.name.ifBlank { decoded.internalName })
+        }
+    }
+
+    private fun deriveRepositoryName(url: String): String {
+        val parsed = url.toHttpUrlOrNull() ?: return url
+        val segments = parsed.pathSegments.filter { it.isNotBlank() }
+        return when {
+            parsed.host.equals("raw.githubusercontent.com", ignoreCase = true) && segments.size >= 2 ->
+                "${segments[0]}/${segments[1]}"
+
+            segments.isNotEmpty() -> "${parsed.host}/${segments.first()}"
+            else -> parsed.host
         }
     }
 
@@ -335,31 +579,6 @@ class RepositoryManager(
                 throw IOException("Response is too large for $url")
             }
             text.removePrefix("\uFEFF").trim()
-        }
-    }
-
-    private fun parsePluginList(text: String): List<AddonManifest> {
-        val root = json.parseToJsonElement(text)
-        val entries = when (root) {
-            is JsonArray -> root
-            is JsonObject -> {
-                val nested = root["plugins"] ?: root["addons"]
-                when {
-                    nested is JsonArray -> nested
-                    nested != null -> throw IOException("Plugin list wrapper must contain a JSON array")
-                    root.containsKey("scriptUrl") || root.containsKey("url") ||
-                        root.containsKey("internalName") -> JsonArray(listOf(root))
-                    else -> throw IOException("Plugin list must be a JSON array or contain a 'plugins' array")
-                }
-            }
-
-            else -> throw IOException("Plugin list must contain a JSON array")
-        }
-
-        return entries.mapNotNull { entry ->
-            runCatching {
-                json.decodeFromJsonElement<AddonManifest>(entry)
-            }.getOrNull()
         }
     }
 
@@ -387,20 +606,30 @@ class RepositoryManager(
     }
 
     private fun AddonManifest.normalized(): AddonManifest {
-        val normalizedScriptUrl = scriptUrl.ifBlank { url }.trim()
-        val normalizedId = id.ifBlank { internalName }
+        val rawScript = scriptUrl.ifBlank { url }.trim()
+        val normalizedScriptUrl = if (isStremioManifestUrl(rawScript)) {
+            normalizeStremioUrl(rawScript) ?: rawScript
+        } else {
+            rawScript
+        }
+        val normalizedId = id.ifBlank { internalName }.ifBlank { pkg }
             .ifBlank { normalizedScriptUrl }
             .trim()
+        val normalizedVersion = if (version > 0) version else 1
         return copy(
             id = normalizedId,
-            name = name.ifBlank { internalName }.ifBlank { normalizedId }.trim(),
-            internalName = internalName.ifBlank { id }.ifBlank { normalizedId }.trim(),
+            name = name.ifBlank { internalName }.ifBlank { pkg }.ifBlank { normalizedId }.trim(),
+            internalName = internalName.ifBlank { id }.ifBlank { pkg }.ifBlank { normalizedId }.trim(),
             scriptUrl = normalizedScriptUrl,
+            iconUrl = iconUrl.ifBlank { icon }.trim(),
+            language = language.ifBlank { "en" }.trim(),
+            version = normalizedVersion,
         )
     }
 
     private fun AddonManifest.isUsable(): Boolean =
-        scriptUrl.isNotBlank() && (id.isNotBlank() || name.isNotBlank() || internalName.isNotBlank())
+        (scriptUrl.isNotBlank() || apk.isNotBlank()) &&
+            (id.isNotBlank() || name.isNotBlank() || internalName.isNotBlank())
 
     private sealed interface RepositoryResult {
         data class Success(val repository: ResolvedRepository) : RepositoryResult
@@ -408,11 +637,19 @@ class RepositoryManager(
     }
 
     companion object {
-        fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder().build()
+        fun defaultHttpClient(): OkHttpClient = NetworkClient.shared
+
+        val REPOSITORY_SHORTCODES: Map<String, String>
+            get() = SecurityVault.repositoryShortcodes()
 
         fun normalizeRepositoryUrl(raw: String): String {
             val trimmed = raw.trim()
             require(trimmed.isNotEmpty()) { "Repository URL is empty" }
+            SecurityVault.repositoryUrlFor(trimmed)?.let { return it }
+            if (trimmed.startsWith("stremio://", ignoreCase = true)) {
+                return normalizeStremioUrl(trimmed)
+                    ?: throw IllegalArgumentException("Invalid Stremio URL: $raw")
+            }
             val hasHttpScheme = trimmed.startsWith("http://", ignoreCase = true) ||
                 trimmed.startsWith("https://", ignoreCase = true)
             val candidate = if (hasHttpScheme) trimmed else "https://$trimmed"
@@ -460,3 +697,6 @@ class RepositoryManager(
         }
     }
 }
+
+private fun JsonObject.stringField(key: String): String =
+    (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()

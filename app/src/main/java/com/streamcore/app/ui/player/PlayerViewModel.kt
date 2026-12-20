@@ -9,6 +9,7 @@ import com.streamcore.app.data.DefaultQuality
 import com.streamcore.app.data.InstalledAddonEntity
 import com.streamcore.app.data.WatchHistoryEntity
 import com.streamcore.app.data.toAddonManifest
+import com.streamcore.app.engine.ContentUnifier
 import com.streamcore.app.engine.EpisodeItem
 import com.streamcore.app.engine.MediaDetails
 import com.streamcore.app.engine.StreamLink
@@ -51,6 +52,7 @@ data class PlayerUiState(
     val subtitles: List<SubtitleTrack> = emptyList(),
     val isLoading: Boolean = true,
     val error: String? = null,
+    val notice: String? = null,
     val settings: AppSettings = AppSettings(),
     val playRequest: PlayRequest? = null,
 ) {
@@ -109,6 +111,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private val generation = AtomicLong(0L)
     private val requestIds = AtomicLong(0L)
+    private val failedLinkIndexes = mutableSetOf<Int>()
     private var loadedKey: String? = null
     private var loadJob: Job? = null
 
@@ -134,6 +137,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         loadedKey = key
         val gen = generation.incrementAndGet()
         loadJob?.cancel()
+        failedLinkIndexes.clear()
 
         if (offlineUri.isNotBlank()) {
             val safeTitle = title.ifBlank { "Downloaded video" }
@@ -210,11 +214,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         val subtitles = link.subtitles
             .filter { it.url.isNotBlank() }
             .distinctBy { it.lang.lowercase() to it.url }
+        failedLinkIndexes.clear()
         _uiState.update { state ->
             state.copy(
                 selectedLinkIndex = index,
                 subtitles = subtitles,
                 error = null,
+                notice = null,
                 playRequest = PlayRequest(
                     id = requestIds.incrementAndGet(),
                     link = link,
@@ -222,6 +228,56 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     playWhenReady = playWhenReady,
                 ),
             )
+        }
+    }
+
+    /**
+     * Called when the active server fails. Moves to the next untried server, or shows a
+     * masked error when every server has failed. Raw URLs never reach the UI.
+     */
+    fun onPlaybackError() {
+        val current = _uiState.value
+        if (current.isLoading || current.links.isEmpty()) return
+        failedLinkIndexes += current.selectedLinkIndex
+        val nextIndex = current.links.indices.firstOrNull { it !in failedLinkIndexes }
+        if (nextIndex != null) {
+            val nextLink = current.links[nextIndex]
+            val subtitles = nextLink.subtitles
+                .filter { it.url.isNotBlank() }
+                .distinctBy { it.lang.lowercase() to it.url }
+            _uiState.update { state ->
+                state.copy(
+                    selectedLinkIndex = nextIndex,
+                    subtitles = subtitles,
+                    error = null,
+                    notice = "Stream unavailable, trying next server...",
+                    playRequest = PlayRequest(
+                        id = requestIds.incrementAndGet(),
+                        link = nextLink,
+                        startPositionMs = 0L,
+                        playWhenReady = true,
+                    ),
+                )
+            }
+        } else {
+            _uiState.update { state ->
+                state.copy(
+                    isLoading = false,
+                    notice = null,
+                    error = if (state.addonId.isBlank()) {
+                        "This file could not be played."
+                    } else {
+                        "Stream unavailable. Try another title or source."
+                    },
+                    playRequest = null,
+                )
+            }
+        }
+    }
+
+    fun clearNotice() {
+        _uiState.update { state ->
+            if (state.notice == null) state else state.copy(notice = null)
         }
     }
 
@@ -369,7 +425,13 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             )
             if (gen != generation.get()) return
             linksResult.getOrElse { error ->
-                fail(gen, error.message?.takeIf { it.isNotBlank() } ?: "Could not load stream links.")
+                fail(
+                    gen,
+                    ContentUnifier.maskErrorMessage(
+                        error.message,
+                        "Could not load this title right now. Please try again.",
+                    ),
+                )
                 return
             }
         }
@@ -388,6 +450,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (gen != generation.get()) return
 
+        failedLinkIndexes.clear()
         val startPositionMs = saved?.let { resumePosition(it) } ?: 0L
         val settings = _uiState.value.settings
         val index = selectDefaultLinkIndex(links, settings.defaultQuality)
@@ -413,6 +476,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 subtitles = subtitles,
                 isLoading = false,
                 error = null,
+                notice = null,
                 playRequest = PlayRequest(
                     id = requestIds.incrementAndGet(),
                     link = selected,
@@ -446,6 +510,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                 currentEpisodeIndex = index,
                 isLoading = true,
                 error = null,
+                notice = null,
                 links = emptyList(),
                 selectedLinkIndex = 0,
                 subtitles = emptyList(),
@@ -482,6 +547,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             state.copy(
                 isLoading = false,
                 error = message,
+                notice = null,
                 playRequest = null,
                 links = emptyList(),
                 selectedLinkIndex = 0,

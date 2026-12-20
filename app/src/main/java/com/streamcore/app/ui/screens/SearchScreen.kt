@@ -87,11 +87,7 @@ fun SearchScreen(
         )
         Spacer(modifier = Modifier.height(3.dp))
         Text(
-            text = if (state.globalSearch) {
-                "Searching ${state.enabledAddons.size} enabled add-on(s)"
-            } else {
-                "Searching ${state.activeAddon?.name?.takeIf { it.isNotBlank() } ?: "no add-on"}"
-            },
+            text = "Searching all your sources",
             style = MaterialTheme.typography.bodySmall,
             color = TextSecondary,
         )
@@ -143,25 +139,6 @@ fun SearchScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SearchFilterChip(
-                label = "Active Add-On",
-                selected = !state.globalSearch,
-                onClick = { viewModel.setGlobalSearch(false) },
-            )
-            SearchFilterChip(
-                label = "Global Search",
-                selected = state.globalSearch,
-                onClick = { viewModel.setGlobalSearch(true) },
-            )
-        }
-
         Spacer(modifier = Modifier.height(8.dp))
 
         Box(
@@ -195,7 +172,7 @@ fun SearchScreen(
                     }
                 }
 
-                state.error != null && state.results.isEmpty() && state.groups.isEmpty() -> {
+                state.error != null && state.groups.isEmpty() -> {
                     EmptyState(
                         title = "Search problem",
                         message = state.error.orEmpty(),
@@ -203,97 +180,52 @@ fun SearchScreen(
                     )
                 }
 
-                state.globalSearch -> {
-                    if (state.groups.isEmpty()) {
-                        EmptyState(
-                            title = "No results",
-                            message = "Try a different title, filter, or enable more add-ons.",
-                            modifier = Modifier.padding(top = 8.dp),
-                        )
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 24.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            state.groups.forEach { group ->
-                                item(key = "group-${group.addonId}") {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(top = 8.dp, bottom = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = group.addonName.ifBlank { "Add-on" },
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = CyanHighlight,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        if (group.error == null) {
-                                            Text(
-                                                text = "${group.items.size} result(s)",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = TextSecondary,
-                                            )
-                                        }
-                                    }
-                                }
-                                if (group.error != null) {
-                                    item(key = "error-${group.addonId}") {
-                                        Text(
-                                            text = "Could not search ${group.addonName}: ${group.error}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = ErrorRed,
-                                            modifier = Modifier.padding(bottom = 6.dp),
-                                        )
-                                    }
-                                }
-                                items(group.items) { item ->
-                                    MediaListRow(
-                                        item = item,
-                                        onClick = {
-                                            onOpenDetails(
-                                                item.addonId.ifBlank { group.addonId },
-                                                item.url,
-                                            )
-                                        },
-                                        secondaryText = group.addonName,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                state.results.isEmpty() -> {
+                state.groups.isEmpty() -> {
                     EmptyState(
                         title = "No results",
-                        message = "Try another keyword or change the type filter.",
+                        message = "Try a different title, filter, or add more sources.",
                         modifier = Modifier.padding(top = 8.dp),
                     )
                 }
 
                 else -> {
-                    LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = 132.dp),
+                    LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(bottom = 24.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        gridItems(items = state.results) { item ->
-                            MediaCard(
-                                item = item,
-                                onClick = {
-                                    onOpenDetails(
-                                        item.addonId.ifBlank { state.activeAddon?.id.orEmpty() },
-                                        item.url,
+                        state.groups.forEach { group ->
+                            item(key = "group-${group.title}") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 8.dp, bottom = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = group.title,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = CyanHighlight,
+                                        modifier = Modifier.weight(1f),
                                     )
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                                    Text(
+                                        text = "${group.items.size} result(s)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextSecondary,
+                                    )
+                                }
+                            }
+                            items(
+                                items = group.items,
+                                key = { "${it.addonId}|${it.url}" },
+                            ) { item ->
+                                MediaListRow(
+                                    item = item,
+                                    onClick = { onOpenDetails(item.addonId, item.url) },
+                                    secondaryText = typeLabel(item.type),
+                                )
+                            }
                         }
                     }
                 }

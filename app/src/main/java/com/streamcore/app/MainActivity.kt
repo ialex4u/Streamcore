@@ -8,9 +8,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import com.streamcore.app.StreamCoreApp
 import com.streamcore.app.ui.navigation.AppNavigation
+import com.streamcore.app.ui.screens.AuthScreen
 import com.streamcore.app.ui.theme.StreamCoreTheme
 
 class MainActivity : ComponentActivity() {
@@ -37,7 +41,13 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             StreamCoreTheme {
-                AppNavigation()
+                val app = application as StreamCoreApp
+                val session by app.authManager.session.collectAsState()
+                if (session == null) {
+                    AuthScreen(authManager = app.authManager)
+                } else {
+                    AppNavigation()
+                }
             }
         }
     }
