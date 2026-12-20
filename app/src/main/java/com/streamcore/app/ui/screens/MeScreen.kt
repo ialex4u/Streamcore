@@ -131,18 +131,6 @@ fun MeScreen(
         ) {
             Text(text = "Settings")
         }
-        Spacer(modifier = Modifier.height(8.dp))
-        Button(
-            onClick = onOpenExtensions,
-            modifier = Modifier.fillMaxWidth(),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = GlassSurface,
-                contentColor = TextPrimary,
-            ),
-            shape = RoundedCornerShape(14.dp),
-        ) {
-            Text(text = "Sources (Advanced)")
-        }
     }
 }
 

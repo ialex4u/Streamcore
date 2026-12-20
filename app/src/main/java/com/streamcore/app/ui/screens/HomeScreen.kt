@@ -87,11 +87,10 @@ import kotlinx.coroutines.delay
 fun HomeScreen(
     onOpenDetails: (addonId: String, mediaUrl: String) -> Unit,
     onPlay: (addonId: String, mediaUrl: String, title: String) -> Unit,
-    onOpenExtensions: () -> Unit,
+    onOpenExtensions: () -> Unit = {},
     viewModel: HomeViewModel = viewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
-    val enabledAddons = state.installedAddons.filter { it.isEnabled }
     val heroItems = remember(state.sections) {
         state.sections
             .flatMap { it.items }
@@ -112,21 +111,15 @@ fun HomeScreen(
             HomeHeader(onRefresh = viewModel::refresh)
         }
 
-        if (state.isBootstrapping) {
+        if (state.isLoading) {
             item {
-                HomeSkeleton()
+                LoadingCard(text = "Loading your catalog…")
             }
-        } else if (state.installedAddons.isEmpty()) {
-            item {
-                OnboardingCard(onOpenExtensions = onOpenExtensions)
-            }
-        } else if (enabledAddons.isEmpty()) {
+        } else if (state.sections.isEmpty()) {
             item {
                 EmptyState(
-                    title = "No enabled add-ons",
-                    message = "Enable an installed source in Extensions, or install a new one from a repository.",
-                    actionLabel = "Open Extensions",
-                    onAction = onOpenExtensions,
+                    title = "Nothing here yet",
+                    message = "Your catalog could not be loaded right now. Try again.",
                 )
             }
         } else {

@@ -38,8 +38,5 @@ class StreamCoreApp : Application() {
         settingsDataStore = SettingsDataStore(this)
         authManager = AuthManager(this)
         downloadTracker = DownloadTracker(this)
-        CoroutineScope(Dispatchers.IO).launch {
-            runCatching { repositoryManager.bootstrapDefaults() }
-        }
     }
 }

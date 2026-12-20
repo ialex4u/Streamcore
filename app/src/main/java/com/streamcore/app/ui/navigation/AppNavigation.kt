@@ -31,7 +31,6 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.streamcore.app.ui.player.PlayerScreen
 import com.streamcore.app.ui.screens.DetailsScreen
-import com.streamcore.app.ui.screens.ExtensionsScreen
 import com.streamcore.app.ui.screens.FindScreen
 import com.streamcore.app.ui.screens.HomeScreen
 import com.streamcore.app.ui.screens.LiveTvScreen
@@ -149,7 +148,6 @@ fun AppNavigation() {
                             ),
                         )
                     },
-                    onOpenExtensions = { navigateToTab(Routes.EXTENSIONS) },
                 )
             }
 
@@ -193,13 +191,9 @@ fun AppNavigation() {
             composable(Routes.ME) {
                 MeScreen(
                     onOpenSettings = { navigateToTab(Routes.SETTINGS) },
-                    onOpenExtensions = { navigateToTab(Routes.EXTENSIONS) },
                 )
             }
 
-            composable(Routes.EXTENSIONS) {
-                ExtensionsScreen()
-            }
 
             composable(Routes.SETTINGS) {
                 SettingsScreen()

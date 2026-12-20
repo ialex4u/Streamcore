@@ -107,12 +107,7 @@ class RepositoryManager(
      * Registers the built-in Stremio add-ons and Indian CloudStream repositories on first launch.
      */
     suspend fun bootstrapDefaults() {
-        val urls = mutableListOf<String>()
-        urls += com.streamcore.app.engine.SecurityVault.stremioPresets().map { it.second }
-        urls += listOf("csx", "phisherrepo")
-        for (raw in urls) {
-            runCatching { addRepository(raw) }
-        }
+        // Native-only build: no third-party repositories or extension presets are installed.
     }
 
     private val _availableAddons = MutableStateFlow<List<AddonManifest>>(emptyList())

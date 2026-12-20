@@ -75,9 +75,8 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
             combine(
                 queryFlow.debounce(350L),
                 filterFlow,
-                addonDao.observeEnabled(),
-            ) { query, filter, addons ->
-                SearchInputs(query = query, filter = filter, addons = addons)
+            ) { query, filter ->
+                SearchInputs(query = query, filter = filter, addons = emptyList())
             }.collectLatest { inputs ->
                 runSearch(inputs)
             }
@@ -97,7 +96,7 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun runSearch(inputs: SearchInputs) {
         val generation = searchGeneration.incrementAndGet()
         val query = inputs.query.trim()
-        val enabled = inputs.addons
+        val enabled = emptyList<InstalledAddonEntity>()
 
         _uiState.update { current ->
             current.copy(
@@ -118,8 +117,7 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
         val items = coroutineScope {
             val movieDeferred = async(Dispatchers.IO) { fetchCinemeta("movie", query) }
             val seriesDeferred = async(Dispatchers.IO) { fetchCinemeta("series", query) }
-            val animeDeferred = async(Dispatchers.IO) { fetchAnimeKitsu(query) }
-            movieDeferred.await() + seriesDeferred.await() + animeDeferred.await()
+            movieDeferred.await() + seriesDeferred.await()
         }
 
         if (generation != searchGeneration.get()) return
@@ -170,29 +168,6 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
         return parseCinemeta(fetchText(url), type, "stremio:com.linvo.cinemeta", type == "movie")
     }
 
-    private suspend fun fetchAnimeKitsu(query: String): List<MediaItem> {
-        val encoded = URLEncoder.encode(query, Charsets.UTF_8.name()).replace("+", "%20")
-        val url = "https://anime-kitsu.strem.fun/catalog/anime/kitsu-anime-list/search=$encoded.json"
-        val root = fetchJson(url) ?: return emptyList()
-        val metas = (root["metas"] as? JsonArray) ?: return emptyList()
-        return metas.mapNotNull { element ->
-            val meta = element as? JsonObject ?: return@mapNotNull null
-            val id = meta.str("id").ifBlank { return@mapNotNull null }
-            val name = meta.str("name").ifBlank { meta.str("title") }.ifBlank { id }
-            val poster = meta.str("poster").ifBlank { meta.str("background") }
-            val rating = meta.str("imdbRating").toDoubleOrNull()
-            val year = parseYear(meta.str("releaseInfo").ifBlank { meta.str("year") })
-            MediaItem(
-                title = name,
-                url = "anime:$id",
-                posterUrl = poster,
-                type = TvType.Anime,
-                year = year,
-                rating = rating,
-                addonId = "stremio:community.anime.kitsu",
-            )
-        }
-    }
 
     private fun parseCinemeta(text: String?, type: String, addonId: String, isMovie: Boolean): List<MediaItem> {
         val root = parseJson(text) ?: return emptyList()

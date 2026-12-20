@@ -12,6 +12,7 @@ import com.streamcore.app.data.WatchHistoryEntity
 import com.streamcore.app.data.isDirectDownloadable
 import com.streamcore.app.data.toAddonManifest
 import com.streamcore.app.engine.ContentUnifier
+import com.streamcore.app.engine.StreamEngine
 import com.streamcore.app.engine.EpisodeItem
 import com.streamcore.app.engine.MediaDetails
 import com.streamcore.app.ui.components.episodeLabel
@@ -61,6 +62,7 @@ data class DetailsUiState(
 class DetailsViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as StreamCoreApp
     private val addonDao = app.database.installedAddonDao()
+    private val streamEngine = StreamEngine(application)
     private val bookmarkDao = app.database.bookmarkDao()
     private val historyDao = app.database.watchHistoryDao()
 
@@ -103,25 +105,7 @@ class DetailsViewModel(application: Application) : AndroidViewModel(application)
         }
 
         loadJob = viewModelScope.launch {
-            val addon = addonDao.getById(addonId)
-            if (addon == null) {
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        error = "This add-on is not installed. Enable or install it in Extensions.",
-                    )
-                }
-                return@launch
-            }
-
-            _uiState.update { it.copy(addon = addon) }
-
-            val result = app.addonRuntime.load(
-                addon = addon.toAddonManifest(),
-                url = mediaUrl,
-                cachedScript = addon.cachedScript.ifBlank { null },
-            )
-
+            val result = streamEngine.load(mediaUrl)
             result.fold(
                 onSuccess = { details ->
                     val seasons = details.episodes
@@ -130,6 +114,7 @@ class DetailsViewModel(application: Application) : AndroidViewModel(application)
                         .sorted()
                     _uiState.update {
                         it.copy(
+                            addonId = addonId.ifBlank { "streamcore" },
                             details = details,
                             isLoading = false,
                             error = null,
@@ -190,124 +175,47 @@ class DetailsViewModel(application: Application) : AndroidViewModel(application)
 
     fun resolveAndPlay(episode: EpisodeItem) {
         val current = _uiState.value
-        val addon = current.addon ?: return
         if (current.resolvingEpisodeKey != null) return
 
         val key = episodeKey(episode)
         val episodeData = episode.data.ifBlank { episode.id }
+        val addonId = current.addonId.ifBlank { "streamcore" }
 
         viewModelScope.launch {
             _uiState.update { it.copy(resolvingEpisodeKey = key, linkError = null) }
 
-            // Query every enabled add-on in parallel so titles from catalog-only
-            // sources (Anime Kitsu, Cinemeta, ...) still resolve playable streams.
-            val enabledAddons = runCatching { addonDao.getEnabled() }.getOrDefault(emptyList())
-                .ifEmpty { listOf(addon) }
-            val addonsToQuery = enabledAddons.distinctBy { it.id }
-
-            // Resolve a canonical IMDb (tt...) id when the current id is not one,
-            // so stream add-ons keyed on IMDb ids can still resolve the title.
-            val queryIds = mutableListOf(episodeData)
-            val canonical = resolveCanonicalEpisodeData(episodeData, current.details?.title.orEmpty())
-            if (canonical != null && canonical != episodeData) queryIds += canonical
-
-            val awaited = kotlinx.coroutines.coroutineScope {
-                val deferreds = addonsToQuery.flatMap { installed ->
-                    queryIds.map { qid ->
-                        async {
-                            runCatching {
-                                app.addonRuntime.loadLinks(
-                                    addon = installed.toAddonManifest(),
-                                    episodeData = qid,
-                                    cachedScript = installed.cachedScript.ifBlank { null },
-                                ).getOrNull().orEmpty()
-                            }.getOrDefault(emptyList<com.streamcore.app.engine.StreamLink>())
-                        }
-                    }
-                }
-                deferreds.awaitAll()
-            }
-            val typedAwaited = awaited as List<List<com.streamcore.app.engine.StreamLink>>
-            val merged: List<com.streamcore.app.engine.StreamLink> =
-                typedAwaited.flatMap { links -> links }
-
-            // Keep only playable HTTP/HTTPS streams compatible with Media3 ExoPlayer.
-            val playable = merged.filter { link ->
+            val links = runCatching {
+                streamEngine.loadLinks(episodeData, current.details?.title.orEmpty())
+            }.getOrDefault(emptyList()).filter { link ->
                 val url = link.url.trim()
-                url.startsWith("http://", ignoreCase = true) ||
-                    url.startsWith("https://", ignoreCase = true)
+                url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
             }.distinctBy { it.url.trim() }
 
             _uiState.update { it.copy(resolvingEpisodeKey = null, linkError = null) }
-            if (playable.isEmpty()) {
-                // Fall back to the stream-hub.js multi-provider resolver when the
-                // Stremio add-ons returned no direct HTTP links.
-                val hubAddon = addonsToQuery.firstOrNull { installed ->
-                    installed.name.contains("stream", ignoreCase = true) ||
-                        installed.scriptUrl.contains("stream-hub", ignoreCase = true)
-                }
-                val fallbackLinks = if (hubAddon != null) {
-                    runCatching {
-                        app.addonRuntime.loadLinks(
-                            addon = hubAddon.toAddonManifest(),
-                            episodeData = episodeData,
-                            cachedScript = hubAddon.cachedScript.ifBlank { null },
-                        ).getOrNull().orEmpty()
-                    }.getOrDefault(emptyList()).filter { link ->
-                        val url = link.url.trim()
-                        url.startsWith("http://", ignoreCase = true) ||
-                            url.startsWith("https://", ignoreCase = true)
-                    }.distinctBy { it.url.trim() }
-                } else {
-                    emptyList()
-                }
-                val finalLinks = if (fallbackLinks.isNotEmpty()) fallbackLinks else playable
-                if (finalLinks.isEmpty()) {
-                    _uiState.update {
-                        it.copy(linkError = "No stream links were found for this episode.")
-                    }
-                    return@launch
-                }
-                PlayerLinkHandoff.put(
-                    playerHandoffKey(addon.id, current.mediaUrl, episodeData),
-                    finalLinks,
-                )
-                val showTitle = current.details?.title.orEmpty().ifBlank { addon.name }
-                val suffix = episodeLabel(episode.season, episode.episode)
-                    .takeIf { it != "Movie" }
-                    ?.let { " • $it" }
-                    .orEmpty()
-                _events.emit(
-                    DetailsEvent.OpenPlayer(
-                        addonId = addon.id,
-                        episodeData = episodeData,
-                        title = episode.name.ifBlank { showTitle + suffix },
-                        mediaUrl = current.mediaUrl,
-                        season = episode.season ?: 0,
-                        episode = episode.episode ?: 0,
-                    ),
-                )
-            } else {
-                PlayerLinkHandoff.put(
-                    playerHandoffKey(addon.id, current.mediaUrl, episodeData),
-                    playable,
-                )
-                val showTitle = current.details?.title.orEmpty().ifBlank { addon.name }
-                val suffix = episodeLabel(episode.season, episode.episode)
-                    .takeIf { it != "Movie" }
-                    ?.let { " • $it" }
-                    .orEmpty()
-                _events.emit(
-                    DetailsEvent.OpenPlayer(
-                        addonId = addon.id,
-                        episodeData = episodeData,
-                        title = episode.name.ifBlank { showTitle + suffix },
-                        mediaUrl = current.mediaUrl,
-                        season = episode.season ?: 0,
-                        episode = episode.episode ?: 0,
-                    ),
-                )
+            if (links.isEmpty()) {
+                _uiState.update { it.copy(linkError = "No stream links were found for this episode.") }
+                return@launch
             }
+
+            PlayerLinkHandoff.put(
+                playerHandoffKey(addonId, current.mediaUrl, episodeData),
+                links,
+            )
+            val showTitle = current.details?.title.orEmpty().ifBlank { "StreamCore" }
+            val suffix = episodeLabel(episode.season, episode.episode)
+                .takeIf { it != "Movie" }
+                ?.let { " • $it" }
+                .orEmpty()
+            _events.emit(
+                DetailsEvent.OpenPlayer(
+                    addonId = addonId,
+                    episodeData = episodeData,
+                    title = episode.name.ifBlank { showTitle + suffix },
+                    mediaUrl = current.mediaUrl,
+                    season = episode.season ?: 0,
+                    episode = episode.episode ?: 0,
+                ),
+            )
         }
     }
 
@@ -325,7 +233,6 @@ class DetailsViewModel(application: Application) : AndroidViewModel(application)
      */
     fun downloadFirstPlayable() {
         val current = _uiState.value
-        val addon = current.addon ?: return
         val details = current.details ?: return
         if (current.downloadingEpisodeKey != null) return
 
@@ -347,60 +254,41 @@ class DetailsViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
 
-            val result = app.addonRuntime.loadLinks(
-                addon = addon.toAddonManifest(),
-                episodeData = episodeData,
-                cachedScript = addon.cachedScript.ifBlank { null },
-            )
+            val links = runCatching { streamEngine.loadLinks(episodeData, details.title) }.getOrDefault(emptyList())
+            val direct = links.filter { it.url.isNotBlank() && it.isDirectDownloadable() }
+            if (direct.isEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        downloadingEpisodeKey = null,
+                        downloadError = "This stream is not a direct MP4 file, so it cannot be saved offline.",
+                    )
+                }
+                return@launch
+            }
+            val link = direct.firstOrNull { it.quality.contains("720", ignoreCase = true) }
+                ?: direct.firstOrNull { it.quality.contains("1080", ignoreCase = true) }
+                ?: direct.first()
+            val showTitle = details.title.ifBlank { "StreamCore" }
+            val suffix = episodeLabel(episode.season, episode.episode)
+                .takeIf { it != "Movie" }
+                ?.let { " • $it" }
+                .orEmpty()
+            val downloadTitle = (showTitle + suffix).trim().ifBlank { "StreamCore video" }
 
-            result.fold(
-                onSuccess = { links ->
-                    val direct = links.filter { it.url.isNotBlank() && it.isDirectDownloadable() }
-                    if (direct.isEmpty()) {
-                        _uiState.update {
-                            it.copy(
-                                downloadingEpisodeKey = null,
-                                downloadError = "This stream is not a direct MP4 file, so it cannot be saved offline.",
-                            )
-                        }
-                    } else {
-                        val link = direct.firstOrNull { it.quality.contains("720", ignoreCase = true) }
-                            ?: direct.firstOrNull { it.quality.contains("1080", ignoreCase = true) }
-                            ?: direct.first()
-                        val showTitle = details.title.ifBlank { addon.name }
-                        val suffix = episodeLabel(episode.season, episode.episode)
-                            .takeIf { it != "Movie" }
-                            ?.let { " • $it" }
-                            .orEmpty()
-                        val downloadTitle = (showTitle + suffix).trim().ifBlank { "StreamCore video" }
-
-                        runCatching {
-                            DownloadService.enqueue(
-                                context = getApplication(),
-                                url = link.url,
-                                title = downloadTitle,
-                                headers = link.headers,
-                                referer = link.referer.ifBlank { null },
-                            )
-                        }.fold(
-                            onSuccess = {
-                                _uiState.update {
-                                    it.copy(
-                                        downloadingEpisodeKey = null,
-                                        downloadNotice = "Download started. See Library -> Downloads.",
-                                    )
-                                }
-                            },
-                            onFailure = { error ->
-                                _uiState.update {
-                                    it.copy(
-                                        downloadingEpisodeKey = null,
-                                        downloadError = error.message?.takeIf { message ->
-                                            message.isNotBlank()
-                                        } ?: "Could not start the download.",
-                                    )
-                                }
-                            },
+            runCatching {
+                DownloadService.enqueue(
+                    context = getApplication(),
+                    url = link.url,
+                    title = downloadTitle,
+                    headers = link.headers,
+                    referer = link.referer.ifBlank { null },
+                )
+            }.fold(
+                onSuccess = {
+                    _uiState.update {
+                        it.copy(
+                            downloadingEpisodeKey = null,
+                            downloadNotice = "Download started. See Library -> Downloads.",
                         )
                     }
                 },
@@ -408,10 +296,9 @@ class DetailsViewModel(application: Application) : AndroidViewModel(application)
                     _uiState.update {
                         it.copy(
                             downloadingEpisodeKey = null,
-                            downloadError = ContentUnifier.maskErrorMessage(
-                                error.message,
-                                "Could not load stream links for download.",
-                            ),
+                            downloadError = error.message?.takeIf { message ->
+                                message.isNotBlank()
+                            } ?: "Could not start the download.",
                         )
                     }
                 },
