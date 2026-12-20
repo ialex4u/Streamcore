@@ -110,12 +110,12 @@ class LiveTvViewModel(application: Application) : AndroidViewModel(application) 
             }
         }.getOrDefault(emptyList())
 
-        val finalChannels = if (loaded.isNotEmpty()) loaded else fallbackChannels()
+        val finalChannels = loaded
         _uiState.update {
             it.copy(
                 channels = finalChannels,
                 isLoading = false,
-                error = if (loaded.isEmpty()) "Using fallback channels." else null,
+                error = if (loaded.isEmpty()) "Live TV temporarily unavailable." else null,
             )
         }
         applyFilters()
@@ -170,12 +170,7 @@ class LiveTvViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun fallbackChannels(): List<LiveChannel> {
-        return listOf(
-            LiveChannel("fallback1", "Public Test Stream 1", "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", "Entertainment", "English"),
-            LiveChannel("fallback2", "Public Test Stream 2", "https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8", "Movies", "English"),
-        )
-    }
+    private fun fallbackChannels(): List<LiveChannel> = emptyList()
 }
 
 private fun JsonObject.str(key: String): String =

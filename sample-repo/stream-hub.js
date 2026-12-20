@@ -585,25 +585,7 @@
 
     var streams = directoryStreams(title, hint);
 
-    if (streams.length === 0) {
-      var fallbackUrls = [
-        'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
-        'https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8'
-      ];
-      for (var f = 0; f < fallbackUrls.length; f++) {
-        streams.push({
-          source: 'Server ' + (streams.length + 1),
-          name: 'Server ' + (streams.length + 1),
-          url: fallbackUrls[f],
-          quality: '',
-          referer: '',
-          headers: { 'User-Agent': UA_STRING },
-          isM3u8: /\.m3u8(\?|$)/i.test(fallbackUrls[f]),
-          isDash: /\.mpd(\?|$)/i.test(fallbackUrls[f]),
-          subtitles: []
-        });
-      }
-    }
+    // No fake fallback streams: if nothing real was extracted, return empty.
 
     for (var m = 0; m < streams.length; m++) {
       streams[m].source = 'Server ' + (m + 1);

@@ -43,20 +43,99 @@ class StreamEngine(private val context: Context) {
     }
 
     suspend fun loadLinks(episodeData: String, title: String): List<StreamLink> {
-        val captured = mutableListOf<StreamLink>()
-        for (domain in SecurityVault.tbcplDomains().take(8)) {
-            val pageUrl = "https://$domain"
-            runCatching {
-                captured += extractor.extractStreams(pageUrl)
+        val parsed = parseEpisodeData(episodeData)
+        val stremioType = parsed.type
+        val id = parsed.id
+        val season = parsed.season
+        val episode = parsed.episode
+
+        // Resolve metadata from Cinemeta to get exact imdb_id, tmdb id, name, year.
+        var imdbId = if (id.startsWith("tt")) id else ""
+        var tmdbId = ""
+        var resolvedTitle = title
+        var resolvedYear: Int? = null
+        var isAnime = stremioType == "anime"
+        runCatching {
+            val text = fetchText("https://v3-cinemeta.strem.io/meta/$stremioType/$id.json")
+            val root = parseJson(text)
+            val meta = root?.get("meta") as? JsonObject
+            if (meta != null) {
+                val metaId = meta.str("id")
+                if (metaId.startsWith("tt")) imdbId = metaId
+                if (imdbId.isBlank()) {
+                    val alt = meta.str("imdb_id")
+                    if (alt.startsWith("tt")) imdbId = alt
+                }
+                tmdbId = meta.str("moviedb_id").ifBlank { meta.str("tmdb_id") }
+                    .ifBlank { meta.str("tmdbId") }.ifBlank { meta.str("movieDbId") }
+                if (tmdbId.isBlank()) {
+                    val ids = meta["ids"] as? JsonObject
+                    tmdbId = ids?.str("tmdb").orEmpty().ifBlank { ids?.str("moviedb").orEmpty() }
+                }
+                val name = meta.str("name").ifBlank { meta.str("title") }
+                if (name.isNotBlank()) resolvedTitle = name
+                resolvedYear = parseYear(meta.str("releaseInfo").ifBlank { meta.str("year") })
+                val genres = meta["genres"]?.toString().orEmpty().lowercase()
+                if (genres.contains("anime") || stremioType == "anime") isAnime = true
             }
         }
-        val unique = captured.distinctBy { it.url.trim() }
-        if (unique.isNotEmpty()) return unique
-        return listOf(
-            StreamLink(source = "Server 1", name = "Server 1", url = "https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8", referer = "", isM3u8 = true),
-            StreamLink(source = "Server 2", name = "Server 2", url = "https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8", referer = "", isM3u8 = true),
-            StreamLink(source = "Server 3", name = "Server 3", url = "https://cph-p2p-msl.akamaized.net/hls/live/2000341/test/master.m3u8", referer = "", isM3u8 = true),
-        )
+
+        val encodedTitle = URLEncoder.encode(resolvedTitle, Charsets.UTF_8.name()).replace("+", "%20")
+        val slug = toSlug(resolvedTitle)
+
+        val candidates = mutableListOf<String>()
+        if (isAnime) {
+            if (slug.isNotBlank() && episode > 0) candidates += "https://miruro.to/watch/$slug-episode-$episode"
+            if (slug.isNotBlank()) candidates += "https://animepahe.pw/play/$slug"
+            if (slug.isNotBlank() && episode > 0) candidates += "https://kaa.al/watch/$slug/ep-$episode"
+            candidates += "https://watchanimeworld.one/?s=$encodedTitle"
+            candidates += "https://animesalt.cx/?s=$encodedTitle"
+            candidates += "https://toonworld4all.me/?s=$encodedTitle"
+        } else {
+            // Movies & series embeds
+            if (tmdbId.isNotBlank()) {
+                candidates += "https://rivestream.app/embed?type=${if (stremioType == "movie") "movie" else "tv"}&id=$tmdbId" +
+                    (if (stremioType != "movie") "&season=$season&episode=$episode" else "")
+                candidates += "https://1flow.st/embed/movie/$tmdbId"
+                candidates += "https://flickystream.mov/embed/movie/$tmdbId"
+                candidates += "https://primeflix.to/embed/movie/$tmdbId"
+                candidates += "https://netplayz.top/embed/movie/$tmdbId"
+            }
+            if (imdbId.isNotBlank()) {
+                candidates += "https://1waves.gd/embed/movie/$imdbId"
+            }
+            // Indian TBCPL title-search hosts
+            val indianHosts = listOf(
+                "prmovies.farm", "desicinemas.pk", "new1.bollyflix.tours", "1vegamovies.baby",
+                "new18.hdhub4u.cl", "moviesmod.free", "1tamilblasters.shop",
+            )
+            for (host in indianHosts) {
+                candidates += "https://$host/?s=$encodedTitle"
+            }
+        }
+
+        val captured = mutableListOf<StreamLink>()
+        val seenUrls = mutableSetOf<String>()
+        for (candidate in candidates) {
+            if (captured.size >= 3) break
+            runCatching {
+                val links = extractor.extractStreams(candidate)
+                for (link in links) {
+                    val url = link.url.trim()
+                    if (url.isBlank() || url in seenUrls) continue
+                    // Filter tiny preview clips by heuristic (already in extractor, double-check)
+                    if (url.lowercase().contains("preview") || url.lowercase().contains("thumb")) continue
+                    seenUrls += url
+                    captured += link.copy(
+                        source = "Server ${captured.size + 1}",
+                        name = "Server ${captured.size + 1}",
+                    )
+                    if (captured.size >= 3) break
+                }
+            }
+        }
+
+        return captured.distinctBy { it.url.trim() }.take(3)
     }
 
     private suspend fun fetchCinemetaTop(type: String): List<MediaItem> {
@@ -156,9 +235,27 @@ class StreamEngine(private val context: Context) {
         return "movie" to trimmed
     }
 
+    private data class ParsedEpisode(val type: String, val id: String, val season: Int, val episode: Int)
+
+    private fun parseEpisodeData(raw: String): ParsedEpisode {
+        val trimmed = raw.trim()
+        val parts = trimmed.split(':')
+        val type = parts.getOrNull(0)?.lowercase()?.takeIf { it in setOf("movie", "series", "anime", "tv") } ?: "movie"
+        val id = parts.getOrNull(1).orEmpty().ifBlank { trimmed }
+        val season = parts.getOrNull(2)?.toIntOrNull() ?: 0
+        val episode = parts.getOrNull(3)?.toIntOrNull() ?: if (type == "movie") 0 else 1
+        return ParsedEpisode(type, id, season, episode)
+    }
+
     private fun parseYear(text: String): Int? {
         val match = Regex("(19|20)\\d{2}").find(text) ?: return null
         return match.value.toIntOrNull()
+    }
+
+    private fun toSlug(title: String): String {
+        return title.lowercase()
+            .replace(Regex("[^a-z0-9]+"), "-")
+            .trim('-')
     }
 }
 

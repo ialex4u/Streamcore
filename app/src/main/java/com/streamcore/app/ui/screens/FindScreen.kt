@@ -110,13 +110,33 @@ fun FindScreen(
         )
         Spacer(modifier = Modifier.height(8.dp))
 
-        FilterChipRow(items = typeFilters, selected = selectedType) { selectedType = it }
-        FilterChipRow(items = genreFilters, selected = selectedGenre) { selectedGenre = it }
+        FilterChipRow(items = typeFilters, selected = selectedType) { value ->
+            selectedType = value
+            viewModel.setTypeFilterLabel(value)
+            val tvType = when (value) { "Movies" -> com.streamcore.app.engine.TvType.Movie; "TV Shows" -> com.streamcore.app.engine.TvType.TvSeries; "Anime" -> com.streamcore.app.engine.TvType.Anime; else -> null }
+            viewModel.setFilter(tvType)
+        }
+        FilterChipRow(items = genreFilters, selected = selectedGenre) { value ->
+            selectedGenre = value
+            viewModel.setGenreFilter(value)
+        }
         if (showMore) {
-            FilterChipRow(items = platformFilters, selected = selectedPlatform) { selectedPlatform = it }
-            FilterChipRow(items = languageFilters, selected = selectedLanguage) { selectedLanguage = it }
-            FilterChipRow(items = regionFilters, selected = selectedRegion) { selectedRegion = it }
-            FilterChipRow(items = releasedFilters, selected = selectedReleased) { selectedReleased = it }
+            FilterChipRow(items = platformFilters, selected = selectedPlatform) { value ->
+                selectedPlatform = value
+                viewModel.setPlatformFilter(value)
+            }
+            FilterChipRow(items = languageFilters, selected = selectedLanguage) { value ->
+                selectedLanguage = value
+                viewModel.setLanguageFilter(value)
+            }
+            FilterChipRow(items = regionFilters, selected = selectedRegion) { value ->
+                selectedRegion = value
+                viewModel.setRegionFilter(value)
+            }
+            FilterChipRow(items = releasedFilters, selected = selectedReleased) { value ->
+                selectedReleased = value
+                viewModel.setReleasedFilter(value)
+            }
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -139,6 +159,7 @@ fun FindScreen(
                             text = { Text(opt) },
                             onClick = {
                                 selectedSort = opt
+                                viewModel.setSortOption(opt)
                                 sortExpanded = false
                             },
                         )

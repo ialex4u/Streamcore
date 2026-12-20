@@ -37,6 +37,13 @@ import java.util.Locale
 data class SearchUiState(
     val query: String = "",
     val filter: TvType? = null,
+    val languageFilter: String = "All",
+    val sortOption: String = "Relevance",
+    val genreFilter: String = "All Genre",
+    val regionFilter: String = "All",
+    val releasedFilter: String = "All",
+    val platformFilter: String = "All Platform",
+    val typeFilterLabel: String = "All Type",
     val globalSearch: Boolean = true,
     val enabledAddons: List<InstalledAddonEntity> = emptyList(),
     val activeAddon: InstalledAddonEntity? = null,
@@ -49,6 +56,8 @@ data class SearchUiState(
 private data class SearchInputs(
     val query: String,
     val filter: TvType?,
+    val languageFilter: String,
+    val sortOption: String,
     val addons: List<InstalledAddonEntity>,
 )
 
@@ -65,6 +74,8 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
 
     private val queryFlow = MutableStateFlow("")
     private val filterFlow = MutableStateFlow<TvType?>(null)
+    private val languageFlow = MutableStateFlow("All")
+    private val sortFlow = MutableStateFlow("Relevance")
     private val searchGeneration = AtomicLong(0L)
 
     private val _uiState = MutableStateFlow(SearchUiState())
@@ -75,8 +86,10 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
             combine(
                 queryFlow.debounce(350L),
                 filterFlow,
-            ) { query, filter ->
-                SearchInputs(query = query, filter = filter, addons = emptyList())
+                languageFlow,
+                sortFlow,
+            ) { query, filter, language, sort ->
+                SearchInputs(query = query, filter = filter, languageFilter = language, sortOption = sort, addons = emptyList())
             }.collectLatest { inputs ->
                 runSearch(inputs)
             }
@@ -91,6 +104,36 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
     fun setFilter(value: TvType?) {
         _uiState.update { it.copy(filter = value) }
         filterFlow.value = value
+    }
+
+    fun setLanguageFilter(value: String) {
+        _uiState.update { it.copy(languageFilter = value) }
+        languageFlow.value = value
+    }
+
+    fun setSortOption(value: String) {
+        _uiState.update { it.copy(sortOption = value) }
+        sortFlow.value = value
+    }
+
+    fun setGenreFilter(value: String) {
+        _uiState.update { it.copy(genreFilter = value) }
+    }
+
+    fun setRegionFilter(value: String) {
+        _uiState.update { it.copy(regionFilter = value) }
+    }
+
+    fun setReleasedFilter(value: String) {
+        _uiState.update { it.copy(releasedFilter = value) }
+    }
+
+    fun setPlatformFilter(value: String) {
+        _uiState.update { it.copy(platformFilter = value) }
+    }
+
+    fun setTypeFilterLabel(value: String) {
+        _uiState.update { it.copy(typeFilterLabel = value) }
     }
 
     private suspend fun runSearch(inputs: SearchInputs) {
@@ -124,7 +167,8 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
 
         val filtered = if (inputs.filter == null) items else items.filter { it.type == inputs.filter }
         val deduped = filtered.distinctBy { "${it.title.trim().lowercase(Locale.ROOT)}|${it.type.name}" }
-        val groups = ContentUnifier.unifySearch(deduped)
+        val sorted = sortItems(deduped, inputs.sortOption)
+        val groups = ContentUnifier.unifySearch(sorted)
 
         _uiState.update { current ->
             current.copy(
@@ -146,7 +190,7 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
             movieDeferred.await() + seriesDeferred.await()
         }
         if (generation != searchGeneration.get()) return
-        val groups = ContentUnifier.unifySearch(items.distinctBy { "${it.title.trim().lowercase(Locale.ROOT)}|${it.type.name}" })
+        val groups = ContentUnifier.unifySearch(sortItems(items.distinctBy { "${it.title.trim().lowercase(Locale.ROOT)}|${it.type.name}" }, _uiState.value.sortOption))
         _uiState.update { current ->
             current.copy(
                 results = groups.flatMap { it.items },
@@ -215,6 +259,15 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
     private fun parseJson(text: String?): JsonObject? {
         if (text.isNullOrBlank()) return null
         return runCatching { SEARCH_JSON.parseToJsonElement(text) as? JsonObject }.getOrNull()
+    }
+
+    private fun sortItems(items: List<MediaItem>, sort: String): List<MediaItem> {
+        return when (sort) {
+            "Latest" -> items.sortedByDescending { it.year ?: 0 }
+            "Rating" -> items.sortedByDescending { it.rating ?: 0.0 }
+            "Most Viewed", "Most viewed" -> items.sortedByDescending { (it.rating ?: 0.0) * 1000 + (it.year ?: 0) }
+            else -> items
+        }
     }
 
     private fun parseYear(text: String): Int? {

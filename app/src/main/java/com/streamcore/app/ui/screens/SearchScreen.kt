@@ -139,6 +139,30 @@ fun SearchScreen(
             }
         }
 
+        Spacer(modifier = Modifier.height(6.dp))
+
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(listOf("All", "Hindi", "English", "Tamil", "Telugu")) { lang ->
+                SearchFilterChip(
+                    label = lang,
+                    selected = state.languageFilter == lang,
+                    onClick = { viewModel.setLanguageFilter(lang) },
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(listOf("Relevance", "Latest", "Rating")) { sort ->
+                SearchFilterChip(
+                    label = sort,
+                    selected = state.sortOption == sort,
+                    onClick = { viewModel.setSortOption(sort) },
+                )
+            }
+        }
+
         Spacer(modifier = Modifier.height(8.dp))
 
         Box(

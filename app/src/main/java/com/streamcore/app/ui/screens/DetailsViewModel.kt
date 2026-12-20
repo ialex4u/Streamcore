@@ -193,7 +193,7 @@ class DetailsViewModel(application: Application) : AndroidViewModel(application)
 
             _uiState.update { it.copy(resolvingEpisodeKey = null, linkError = null) }
             if (links.isEmpty()) {
-                _uiState.update { it.copy(linkError = "No stream links were found for this episode.") }
+                _uiState.update { it.copy(linkError = "Stream temporarily unavailable — try switching server or check back later") }
                 return@launch
             }
 
