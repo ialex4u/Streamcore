@@ -334,4 +334,30 @@ object SecurityVault {
 
     fun tbcplDomains(): List<String> = tbcplDomainTable
     fun w2wUrl(): String = w2wUrlEncoded
+
+    private val liveTvSourceTable: List<String> by lazy {
+        listOf(
+            reveal(intArrayOf(62, 91, 88, 25, 97, 63, 86, 70, 30, 61, 42, 92)),
+            reveal(intArrayOf(53, 89, 79, 8, 126, 59, 89, 79, 67, 96, 46)),
+            reveal(intArrayOf(41, 67, 89, 8, 114, 55, 82, 79, 67, 99, 49)),
+            reveal(intArrayOf(63, 89, 18, 90, 61, 41, 71, 68, 31, 103, 42, 91, 94, 30, 61, 45, 86, 95, 14, 123)),
+            reveal(intArrayOf(52, 82, 92, 67, 103, 50, 82, 95, 27, 114, 42, 71, 5, 29, 127, 47, 68)),
+            reveal(intArrayOf(52, 67, 93, 67, 112, 34)),
+            reveal(intArrayOf(42, 66, 73, 1, 122, 57, 94, 91, 25, 101, 116, 84, 68, 0)),
+            reveal(intArrayOf(41, 67, 89, 8, 114, 55, 92, 66, 3, 116, 116, 84, 83)),
+            reveal(intArrayOf(41, 67, 89, 8, 114, 55, 82, 74, 30, 103, 116, 84, 68, 2, 127)),
+            reveal(intArrayOf(44, 5, 5, 30, 99, 53, 69, 95, 30, 102, 40, 80, 78, 67, 125, 63, 67)),
+            reveal(intArrayOf(60, 86, 70, 8, 127, 59, 84, 64, 67, 112, 53, 90)),
+            reveal(intArrayOf(40, 94, 93, 8, 96, 46, 69, 78, 12, 126, 116, 86, 91, 29)),
+            reveal(intArrayOf(41, 71, 68, 31, 103, 41, 85, 66, 25, 118, 116, 88, 89, 10)),
+            reveal(intArrayOf(41, 67, 70, 4, 117, 35, 25, 72, 2, 126)),
+            reveal(intArrayOf(42, 71, 93, 67, 96, 46)),
+            reveal(intArrayOf(61, 88, 74, 1, 105, 63, 89, 5, 30, 122, 46, 82)),
+            reveal(intArrayOf(60, 94, 77, 30, 103, 40, 82, 74, 0, 34, 116, 80, 95, 67, 103, 57)),
+            reveal(intArrayOf(60, 69, 78, 8, 103, 44, 80, 74, 31, 119, 63, 89, 5, 14, 124, 55)),
+            reveal(intArrayOf(46, 86, 89, 12, 125, 61, 71, 71, 24, 96, 116, 94, 69)),
+        )
+    }
+
+    fun liveTvSources(): List<String> = liveTvSourceTable
 }

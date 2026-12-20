@@ -92,29 +92,43 @@ class StreamEngine(private val context: Context) {
 
         val candidates = mutableListOf<String>()
         if (isAnime) {
+            if (slug.isNotBlank() && episode > 0) candidates += "https://vidsrc.cc/v2/embed/anime/${kitsuOrImdbId(imdbId, id)}/$episode/sub"
+            if (slug.isNotBlank() && episode > 0) candidates += "https://vidsrc.cc/v2/embed/anime/${kitsuOrImdbId(imdbId, id)}/$episode/dub"
             if (slug.isNotBlank() && episode > 0) candidates += "https://miruro.to/watch/$slug-episode-$episode"
             if (slug.isNotBlank()) candidates += "https://animepahe.pw/play/$slug"
-            if (slug.isNotBlank() && episode > 0) candidates += "https://kaa.al/watch/$slug/ep-$episode"
-            candidates += "https://watchanimeworld.one/?s=$encodedTitle"
-            candidates += "https://animesalt.cx/?s=$encodedTitle"
         } else {
-            if (tmdbId.isNotBlank()) {
-                candidates += "https://rivestream.app/embed?type=${if (stremioType == "movie") "movie" else "tv"}&id=$tmdbId" +
-                    (if (stremioType != "movie") "&season=$season&episode=$episode" else "")
-                candidates += "https://1flow.st/embed/movie/$tmdbId"
-                candidates += "https://flickystream.mov/embed/movie/$tmdbId"
-                candidates += "https://primeflix.to/embed/movie/$tmdbId"
-                candidates += "https://netplayz.top/embed/movie/$tmdbId"
-            }
+            val isMovie = stremioType == "movie"
             if (imdbId.isNotBlank()) {
-                candidates += "https://1waves.gd/embed/movie/$imdbId"
+                candidates += "https://vidsrc.cc/v2/embed/movie/$imdbId"
+                candidates += "https://vidsrc.icu/embed/movie/$imdbId"
+                candidates += "https://embed.su/embed/movie/$imdbId"
+                candidates += "https://autoembed.co/movie/imdb/$imdbId"
+                candidates += "https://multiembed.mov/?video_id=$imdbId"
+            }
+            if (tmdbId.isNotBlank()) {
+                candidates += "https://vidlink.pro/movie/$tmdbId"
+                candidates += "https://moviesapi.club/movie/$tmdbId"
+                candidates += "https://rivestream.app/embed?type=movie&id=$tmdbId"
+            }
+            if (!isMovie) {
+                if (imdbId.isNotBlank()) {
+                    candidates += "https://vidsrc.cc/v2/embed/tv/$imdbId/$season/$episode"
+                    candidates += "https://vidsrc.icu/embed/tv/$imdbId/$season/$episode"
+                    candidates += "https://embed.su/embed/tv/$imdbId/$season/$episode"
+                    candidates += "https://autoembed.co/tv/imdb/$imdbId-$season-$episode"
+                }
+                if (tmdbId.isNotBlank()) {
+                    candidates += "https://vidlink.pro/tv/$tmdbId/$season/$episode"
+                    candidates += "https://rivestream.app/embed?type=tv&id=$tmdbId&season=$season&episode=$episode"
+                }
             }
             val indianHosts = listOf(
-                "prmovies.farm", "desicinemas.pk", "new1.bollyflix.tours", "1vegamovies.baby",
-                "new18.hdhub4u.cl",
+                "new1.bollyflix.tours", "1vegamovies.baby", "new18.hdhub4u.cl",
+                "prmovies.farm", "desicinemas.pk", "moviesmod.free", "1tamilblasters.shop",
             )
             for (host in indianHosts) {
-                candidates += "https://$host/?s=$encodedTitle"
+                val postUrl = resolveIndianPostUrl(host, resolvedTitle)
+                candidates += postUrl
             }
         }
 
@@ -151,8 +165,8 @@ class StreamEngine(private val context: Context) {
         }
 
         // Up to 3 concurrent WebView tabs (8s each inside extractor)
-        val semaphore = kotlinx.coroutines.sync.Semaphore(3)
-        for (candidate in candidates.take(6)) {
+        val semaphore = kotlinx.coroutines.sync.Semaphore(4)
+        for (candidate in candidates.take(4)) {
             jobs += scope.launch {
                 semaphore.acquire()
                 try {
@@ -167,7 +181,7 @@ class StreamEngine(private val context: Context) {
 
         // 10s total cap
         try {
-            kotlinx.coroutines.withTimeout(10000L) { jobs.joinAll() }
+            kotlinx.coroutines.withTimeout(14000L) { jobs.joinAll() }
         } catch (_: Exception) {
             jobs.forEach { it.cancel() }
         }
@@ -304,6 +318,23 @@ class StreamEngine(private val context: Context) {
     private fun parseJson(text: String?): JsonObject? {
         if (text.isNullOrBlank()) return null
         return runCatching { json.parseToJsonElement(text) as? JsonObject }.getOrNull()
+    }
+
+    private fun kitsuOrImdbId(imdbId: String, fallback: String): String =
+        if (imdbId.startsWith("tt")) imdbId else fallback.substringAfter(':').ifBlank { fallback }
+
+    private suspend fun resolveIndianPostUrl(host: String, title: String): String {
+        val encoded = URLEncoder.encode(title, Charsets.UTF_8.name()).replace("+", "%20")
+        val searchUrl = "https://$host/?s=$encoded"
+        val html = fetchText(searchUrl) ?: return searchUrl
+        val slug = toSlug(title)
+        val regex = Regex("""<a[^>]*href=[\"']([^\"']+)[\"'][^>]*>""", RegexOption.IGNORE_CASE)
+        val links = regex.findAll(html).map { it.groupValues[1] }.toList()
+        // Prefer a link whose URL contains the title slug; otherwise first plausible post link.
+        val preferred = links.firstOrNull { it.contains(slug, ignoreCase = true) && !it.contains("?s=") }
+            ?: links.firstOrNull { !it.contains("?s=") && !it.endsWith("/") == false }
+            ?: links.firstOrNull()
+        return preferred ?: searchUrl
     }
 
     private fun parseMediaRef(raw: String): Pair<String, String> {

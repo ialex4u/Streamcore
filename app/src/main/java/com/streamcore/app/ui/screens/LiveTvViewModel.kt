@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.streamcore.app.engine.NetworkClient
+import com.streamcore.app.engine.SecurityVault
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -75,54 +76,126 @@ class LiveTvViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(isLoading = true, error = null) }
         val loaded = runCatching {
             coroutineScope {
-                val streamsDeferred = async(Dispatchers.IO) { fetchJsonArray("https://iptv-org.github.io/api/streams.json") }
-                val channelsDeferred = async(Dispatchers.IO) { fetchJsonArray("https://iptv-org.github.io/api/channels.json") }
-                val streams = streamsDeferred.await()
-                val channels = channelsDeferred.await()
-                val channelMap = channels.associateBy { (it as? JsonObject)?.str("id").orEmpty() }
-                val result = mutableListOf<LiveChannel>()
-                for (stream in streams) {
-                    val obj = stream as? JsonObject ?: continue
-                    val url = obj.str("url")
-                    if (!url.contains(".m3u8", ignoreCase = true)) continue
-                    val channelId = obj.str("channel")
-                    val channelObj = channelMap[channelId] as? JsonObject
-                    val country = channelObj?.str("country").orEmpty()
-                    val categories = channelObj?.get("categories") as? JsonArray
-                    val category = categories?.firstOrNull()?.let { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
-                    val name = channelObj?.str("name").orEmpty().ifBlank { obj.str("title").ifBlank { "Live channel" } }
-                    val normalizedCategory = mapCategory(category, name)
-                    val normalizedLanguage = mapLanguage(country, normalizedCategory)
-                    if (!isAllowed(country, normalizedCategory)) continue
-                    result += LiveChannel(
-                        id = channelId.ifBlank { url },
-                        name = name,
-                        url = url,
-                        category = normalizedCategory,
-                        language = normalizedLanguage,
-                        logo = channelObj?.str("logo").orEmpty(),
-                        referer = obj.str("referrer"),
-                        userAgent = obj.str("user_agent"),
-                    )
-                    if (result.size >= 200) break
-                }
-                result
+                val deferreds = mutableListOf<kotlinx.coroutines.Deferred<List<LiveChannel>>>()
+                deferreds += async(Dispatchers.IO) { fetchIptvOrg() }
+                val m3uUrls = listOf(
+                    "https://iptv-org.github.io/iptv/countries/in.m3u",
+                    "https://iptv-org.github.io/iptv/countries/us.m3u",
+                    "https://iptv-org.github.io/iptv/categories/sports.m3u",
+                    "https://iptv-org.github.io/iptv/categories/news.m3u",
+                    "https://iptv-org.github.io/iptv/categories/movies.m3u",
+                    "https://iptv-org.github.io/iptv/categories/entertainment.m3u",
+                )
+                m3uUrls.forEach { url -> deferreds += async(Dispatchers.IO) { fetchM3u(url) } }
+                deferreds += async(Dispatchers.IO) { fetchTbcplSources() }
+                deferreds.awaitAll().flatten()
             }
         }.getOrDefault(emptyList())
 
-        val finalChannels = loaded
+        val deduped = loaded.distinctBy { it.url }
         _uiState.update {
             it.copy(
-                channels = finalChannels,
+                channels = deduped,
                 isLoading = false,
-                error = if (loaded.isEmpty()) "Live TV temporarily unavailable." else null,
+                error = if (deduped.isEmpty()) "Live TV temporarily unavailable." else null,
             )
         }
         applyFilters()
     }
 
+    private suspend fun fetchIptvOrg(): List<LiveChannel> = withContext(Dispatchers.IO) {
+        runCatching {
+            val streamsText = fetchText("https://iptv-org.github.io/api/streams.json")
+            val channelsText = fetchText("https://iptv-org.github.io/api/channels.json")
+            val streams = json.parseToJsonElement(streamsText.orEmpty()) as? JsonArray ?: JsonArray(emptyList())
+            val channels = json.parseToJsonElement(channelsText.orEmpty()) as? JsonArray ?: JsonArray(emptyList())
+            val channelMap = channels.mapNotNull { it as? JsonObject }.associateBy { it.str("id") }
+            val result = mutableListOf<LiveChannel>()
+            for (stream in streams) {
+                val obj = stream as? JsonObject ?: continue
+                val url = obj.str("url")
+                if (!url.contains(".m3u8", ignoreCase = true)) continue
+                val channelId = obj.str("channel")
+                val channelObj = channelMap[channelId]
+                val country = channelObj?.str("country").orEmpty()
+                val categories = channelObj?.get("categories") as? JsonArray
+                val rawCategory = categories?.firstOrNull()?.let { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
+                val name = channelObj?.str("name").orEmpty().ifBlank { obj.str("title").ifBlank { "Live channel" } }
+                val category = mapCategory(rawCategory, name)
+                val language = mapLanguage(country, category, name)
+                if (!isAllowed(country, category)) continue
+                result += LiveChannel(
+                    id = channelId.ifBlank { url },
+                    name = name,
+                    url = url,
+                    category = category,
+                    language = language,
+                    logo = channelObj?.str("logo").orEmpty(),
+                    referer = obj.str("referrer"),
+                    userAgent = obj.str("user_agent"),
+                )
+                if (result.size >= 400) break
+            }
+            result
+        }.getOrDefault(emptyList())
+    }
+
+    private suspend fun fetchM3u(url: String): List<LiveChannel> = withContext(Dispatchers.IO) {
+        runCatching {
+            val text = fetchText(url) ?: return@runCatching emptyList()
+            val lines = text.lines()
+            val result = mutableListOf<LiveChannel>()
+            var currentInf: String? = null
+            for (line in lines) {
+                val trimmed = line.trim()
+                if (trimmed.startsWith("#EXTINF")) {
+                    currentInf = trimmed
+                    continue
+                }
+                if (trimmed.isBlank() || trimmed.startsWith("#")) continue
+                if (!trimmed.startsWith("http")) continue
+                val info = currentInf.orEmpty()
+                val name = Regex("tvg-name=\"([^\"]*)\"").find(info)?.groupValues?.get(1)
+                    ?: info.substringAfter(",").trim().ifBlank { "Live channel" }
+                val logo = Regex("tvg-logo=\"([^\"]*)\"").find(info)?.groupValues?.get(1).orEmpty()
+                val group = Regex("group-title=\"([^\"]*)\"").find(info)?.groupValues?.get(1).orEmpty()
+                val referrer = Regex("http-referrer=\"([^\"]*)\"").find(info)?.groupValues?.get(1).orEmpty()
+                val userAgent = Regex("http-user-agent=\"([^\"]*)\"").find(info)?.groupValues?.get(1).orEmpty()
+                val category = mapCategory(group, name)
+                val language = mapLanguage("", category, name)
+                result += LiveChannel(
+                    id = trimmed,
+                    name = name,
+                    url = trimmed,
+                    category = category,
+                    language = language,
+                    logo = logo,
+                    referer = referrer,
+                    userAgent = userAgent,
+                )
+                currentInf = null
+            }
+            result
+        }.getOrDefault(emptyList())
+    }
+
+    private suspend fun fetchTbcplSources(): List<LiveChannel> = withContext(Dispatchers.IO) {
+        SecurityVault.liveTvSources().map { host ->
+            LiveChannel(
+                id = host,
+                name = host,
+                url = "https://$host",
+                category = "Sports",
+                language = "Sports",
+                logo = "",
+                referer = "",
+                userAgent = "",
+            )
+        }
+    }
+
     private fun isAllowed(country: String, category: String): Boolean {
-        if (country !in setOf("IN", "US") && category !in setOf("Live Cricket", "Sports")) return false
+        if (country !in setOf("IN", "US", "GB", "AE") && category !in setOf("Live Cricket", "Sports")) return false
         return category in setOf("All", "Live Cricket", "Sports", "News", "Movies", "Music", "Entertainment")
     }
 
@@ -130,7 +203,7 @@ class LiveTvViewModel(application: Application) : AndroidViewModel(application) 
         val lower = (raw + " " + name).lowercase()
         return when {
             lower.contains("cricket") -> "Live Cricket"
-            lower.contains("sport") -> "Sports"
+            lower.contains("sport") || lower.contains("football") -> "Sports"
             lower.contains("news") -> "News"
             lower.contains("movie") -> "Movies"
             lower.contains("music") -> "Music"
@@ -139,11 +212,17 @@ class LiveTvViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun mapLanguage(country: String, category: String): String {
+    private fun mapLanguage(country: String, category: String, name: String): String {
+        val lower = name.lowercase()
         return when {
             category == "Live Cricket" || category == "Sports" -> "Sports"
+            lower.contains("tamil") -> "Tamil"
+            lower.contains("telugu") -> "Telugu"
+            lower.contains("hindi") || lower.contains("bollywood") -> "Hindi"
             country == "IN" -> "Hindi"
             country == "US" -> "English"
+            country == "GB" -> "English"
+            country == "AE" -> "Regional"
             else -> "Regional"
         }
     }
@@ -159,18 +238,16 @@ class LiveTvViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(filtered = filtered) }
     }
 
-    private suspend fun fetchJsonArray(url: String): List<Any> {
+    private suspend fun fetchText(url: String): String? {
         return withContext(Dispatchers.IO) {
-            val request = Request.Builder().url(url).header("Accept", "application/json").get().build()
-            NetworkClient.shared.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@withContext emptyList()
-                val text = response.body?.string().orEmpty()
-                runCatching { json.parseToJsonElement(text) as? JsonArray }.getOrNull()?.toList().orEmpty()
-            }
+            runCatching {
+                val request = Request.Builder().url(url).header("Accept", "*/*").header("User-Agent", "Mozilla/5.0").get().build()
+                NetworkClient.shared.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) null else response.body?.string()
+                }
+            }.getOrNull()
         }
     }
-
-    private fun fallbackChannels(): List<LiveChannel> = emptyList()
 }
 
 private fun JsonObject.str(key: String): String =

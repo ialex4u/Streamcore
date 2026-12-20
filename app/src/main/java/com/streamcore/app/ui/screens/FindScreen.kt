@@ -71,13 +71,6 @@ fun FindScreen(
     viewModel: SearchViewModel = viewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
-    var selectedType by remember { mutableStateOf(typeFilters.first()) }
-    var selectedGenre by remember { mutableStateOf(genreFilters.first()) }
-    var selectedPlatform by remember { mutableStateOf(platformFilters.first()) }
-    var selectedLanguage by remember { mutableStateOf(languageFilters.first()) }
-    var selectedRegion by remember { mutableStateOf(regionFilters.first()) }
-    var selectedReleased by remember { mutableStateOf(releasedFilters.first()) }
-    var selectedSort by remember { mutableStateOf(sortOptions.first()) }
     var sortExpanded by remember { mutableStateOf(false) }
     var showMore by remember { mutableStateOf(false) }
 
@@ -110,31 +103,25 @@ fun FindScreen(
         )
         Spacer(modifier = Modifier.height(8.dp))
 
-        FilterChipRow(items = typeFilters, selected = selectedType) { value ->
-            selectedType = value
+        FilterChipRow(items = typeFilters, selected = state.typeFilterLabel) { value ->
             viewModel.setTypeFilterLabel(value)
             val tvType = when (value) { "Movies" -> com.streamcore.app.engine.TvType.Movie; "TV Shows" -> com.streamcore.app.engine.TvType.TvSeries; "Anime" -> com.streamcore.app.engine.TvType.Anime; else -> null }
             viewModel.setFilter(tvType)
         }
-        FilterChipRow(items = genreFilters, selected = selectedGenre) { value ->
-            selectedGenre = value
+        FilterChipRow(items = genreFilters, selected = state.genreFilter) { value ->
             viewModel.setGenreFilter(value)
         }
         if (showMore) {
-            FilterChipRow(items = platformFilters, selected = selectedPlatform) { value ->
-                selectedPlatform = value
+            FilterChipRow(items = platformFilters, selected = state.platformFilter) { value ->
                 viewModel.setPlatformFilter(value)
             }
-            FilterChipRow(items = languageFilters, selected = selectedLanguage) { value ->
-                selectedLanguage = value
+            FilterChipRow(items = languageFilters, selected = state.languageFilter) { value ->
                 viewModel.setLanguageFilter(value)
             }
-            FilterChipRow(items = regionFilters, selected = selectedRegion) { value ->
-                selectedRegion = value
+            FilterChipRow(items = regionFilters, selected = state.regionFilter) { value ->
                 viewModel.setRegionFilter(value)
             }
-            FilterChipRow(items = releasedFilters, selected = selectedReleased) { value ->
-                selectedReleased = value
+            FilterChipRow(items = releasedFilters, selected = state.releasedFilter) { value ->
                 viewModel.setReleasedFilter(value)
             }
         }
@@ -151,14 +138,13 @@ fun FindScreen(
             }
             Box {
                 TextButton(onClick = { sortExpanded = true }) {
-                    Text(text = "Sort: $selectedSort", color = TextPrimary)
+                    Text(text = "Sort: ${state.sortOption}", color = TextPrimary)
                 }
                 DropdownMenu(expanded = sortExpanded, onDismissRequest = { sortExpanded = false }) {
                     sortOptions.forEach { opt ->
                         DropdownMenuItem(
                             text = { Text(opt) },
                             onClick = {
-                                selectedSort = opt
                                 viewModel.setSortOption(opt)
                                 sortExpanded = false
                             },

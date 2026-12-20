@@ -5,8 +5,11 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import com.streamcore.app.StreamCoreApp
@@ -29,12 +32,22 @@ class StreamExtractor(private val context: Context) {
             val root = activity?.findViewById<ViewGroup>(android.R.id.content)
 
             val webView = WebView(context.applicationContext)
+            val cookieManager = CookieManager.getInstance()
+            cookieManager.setAcceptCookie(true)
+            cookieManager.setAcceptThirdPartyCookies(webView, true)
+
             webView.settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
+                databaseEnabled = true
+                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 userAgentString = userAgent
                 mediaPlaybackRequiresUserGesture = false
+                allowFileAccess = true
+                allowContentAccess = true
+                setSupportMultipleWindows(false)
             }
+
             if (root != null) {
                 val params = ViewGroup.LayoutParams(1, 1)
                 webView.alpha = 0f
@@ -43,6 +56,18 @@ class StreamExtractor(private val context: Context) {
 
             val handler = Handler(Looper.getMainLooper())
             var clickRunnable: Runnable? = null
+
+            val jsInterface = object {
+                @JavascriptInterface
+                fun onStreamFound(url: String, ref: String) {
+                    if (url.isBlank()) return
+                    if (!isStreamUrl(url)) return
+                    if (isAdOrTracker(url)) return
+                    captured.add(url)
+                    capturedHeaders[url] = mapOf("User-Agent" to userAgent, "Referer" to ref.ifBlank { referer })
+                }
+            }
+            webView.addJavascriptInterface(jsInterface, "AndroidSniffer")
 
             webView.webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
@@ -59,6 +84,47 @@ class StreamExtractor(private val context: Context) {
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    runCatching {
+                        view?.evaluateJavascript(
+                            """
+                            (function(){
+                              try {
+                                var origFetch = window.fetch;
+                                window.fetch = function(input, init){
+                                  try {
+                                    var u = (typeof input === 'string') ? input : (input && input.url);
+                                    if (u && (u.indexOf('.m3u8')>-1 || u.indexOf('.mpd')>-1 || u.indexOf('.mp4')>-1 || u.indexOf('manifest')>-1 || u.indexOf('playlist')>-1)) {
+                                      if (window.AndroidSniffer) window.AndroidSniffer.onStreamFound(u, location.href);
+                                    }
+                                  } catch(e){}
+                                  return origFetch.apply(this, arguments);
+                                };
+                                var origOpen = XMLHttpRequest.prototype.open;
+                                XMLHttpRequest.prototype.open = function(method, url){
+                                  try {
+                                    if (url && (String(url).indexOf('.m3u8')>-1 || String(url).indexOf('.mpd')>-1 || String(url).indexOf('.mp4')>-1 || String(url).indexOf('manifest')>-1 || String(url).indexOf('playlist')>-1)) {
+                                      if (window.AndroidSniffer) window.AndroidSniffer.onStreamFound(String(url), location.href);
+                                    }
+                                  } catch(e){}
+                                  return origOpen.apply(this, arguments);
+                                };
+                              } catch(e){}
+                              try {
+                                var nodes = document.querySelectorAll('button, .play, [class*="play"], video, iframe');
+                                nodes.forEach(function(n){ try { n.click(); } catch(e){} });
+                                var iframes = document.querySelectorAll('iframe');
+                                iframes.forEach(function(f){
+                                  try {
+                                    var src = f.getAttribute('src');
+                                    if (src) { f.src = src; }
+                                  } catch(e){}
+                                });
+                              } catch(e){}
+                            })();
+                            """.trimIndent(),
+                            null,
+                        )
+                    }
                     val runnable = object : Runnable {
                         override fun run() {
                             runCatching {
@@ -110,13 +176,17 @@ class StreamExtractor(private val context: Context) {
                 runCatching { webView.destroy() }
                 if (continuation.isActive) continuation.resume(links)
             }
-            handler.postDelayed(timeoutRunnable, 8000L)
+            handler.postDelayed(timeoutRunnable, 14000L)
         }
     }
 
     private fun isStreamUrl(url: String): Boolean {
         val lower = url.lowercase()
-        return lower.contains(".m3u8") || lower.contains(".mpd") || lower.contains(".mp4")
+        if (lower.contains(".ts") || lower.contains(".vtt")) return false
+        if (lower.contains("preview") || lower.contains("thumb") || lower.contains(".jpg") || lower.contains(".png") || lower.contains(".css") || lower.contains(".js")) return false
+        return lower.contains(".m3u8") || lower.contains(".mpd") || lower.contains(".mp4") ||
+            lower.contains("/manifest") || lower.contains("/playlist") || lower.contains("master.txt") ||
+            lower.contains("m3u8=") || lower.contains("m3u8?")
     }
 
     private fun isAdOrTracker(url: String): Boolean {
@@ -130,7 +200,6 @@ class StreamExtractor(private val context: Context) {
         if (lower.contains("preview") || lower.contains("thumb") || lower.contains("poster") ||
             lower.contains("sample") || lower.contains("sprite") || lower.contains("segment")
         ) return true
-        // filter tiny clips: heuristic by filename containing small dimensions
         return false
     }
 }

@@ -197,12 +197,20 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
             if (generation != searchGeneration.get()) current else current.copy(isSearching = true, error = null)
         }
         val items = coroutineScope {
-            val movieDeferred = async(Dispatchers.IO) { fetchCinemetaTop("movie") }
-            val seriesDeferred = async(Dispatchers.IO) { fetchCinemetaTop("series") }
-            val regionalDeferred = if (isIndianFilters(filters)) async(Dispatchers.IO) { fetchRegionalCatalogs() } else null
-            val base = movieDeferred.await() + seriesDeferred.await()
-            val regional = regionalDeferred?.await() ?: emptyList()
-            base + regional
+            when {
+                isIndianFilters(filters) -> fetchRegionalCatalogs()
+                filters.genre != "All Genre" -> {
+                    val m = async(Dispatchers.IO) { fetchCinemetaGenre("movie", filters.genre) }
+                    val t = async(Dispatchers.IO) { fetchCinemetaGenre("series", filters.genre) }
+                    m.await() + t.await()
+                }
+                filters.typeLabel == "Anime" -> fetchKitsu()
+                else -> {
+                    val m = async(Dispatchers.IO) { fetchCinemetaTop("movie") }
+                    val t = async(Dispatchers.IO) { fetchCinemetaTop("series") }
+                    m.await() + t.await()
+                }
+            }
         }
         if (generation != searchGeneration.get()) return
         val deduped = items.distinctBy { "${it.title.trim().lowercase(Locale.ROOT)}|${it.type.name}" }
@@ -249,11 +257,42 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun fetchRegionalCatalogs(): List<MediaItem> {
         val searches = listOf("Hindi", "Bollywood", "Tamil", "Telugu", "Malayalam", "Kannada")
         val results = coroutineScope {
-            searches.map { q ->
-                async(Dispatchers.IO) { fetchCinemeta("movie", q) } // uses top/search
+            searches.flatMap { q ->
+                listOf(
+                    async(Dispatchers.IO) { fetchCinemeta("movie", q) },
+                    async(Dispatchers.IO) { fetchCinemeta("series", q) },
+                )
             }.awaitAll()
         }
         return results.flatten()
+    }
+
+    private suspend fun fetchCinemetaGenre(type: String, genre: String): List<MediaItem> {
+        val url = "https://v3-cinemeta.strem.io/catalog/$type/top/genre=$genre.json"
+        return parseCinemeta(fetchText(url), type, "stremio:com.linvo.cinemeta", type == "movie")
+    }
+
+    private suspend fun fetchKitsu(): List<MediaItem> {
+        val text = fetchText("https://anime-kitsu.strem.fun/catalog/anime/kitsu-anime-list.json") ?: return emptyList()
+        val root = parseJson(text) ?: return emptyList()
+        val metas = (root["metas"] as? JsonArray) ?: return emptyList()
+        return metas.mapNotNull { element ->
+            val meta = element as? JsonObject ?: return@mapNotNull null
+            val id = meta.str("id").ifBlank { return@mapNotNull null }
+            val name = meta.str("name").ifBlank { meta.str("title") }.ifBlank { id }
+            val poster = meta.str("poster").ifBlank { meta.str("background") }
+            val rating = meta.str("imdbRating").toDoubleOrNull()
+            val year = parseYear(meta.str("releaseInfo").ifBlank { meta.str("year") })
+            MediaItem(
+                title = name,
+                url = "anime:$id",
+                posterUrl = poster,
+                type = TvType.Anime,
+                year = year,
+                rating = rating,
+                addonId = "streamcore",
+            )
+        }
     }
 
     // Override fetchCinemeta to use search path for regional queries already; but fetchCinemeta uses search= query. Good.
