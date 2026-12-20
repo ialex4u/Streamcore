@@ -18,11 +18,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 
-val OledBackground = Color(0xFF0A0A0F)
-val GlassSurface = Color(0xFF161622)
-val GlassSurfaceElevated = Color(0xFF1E1E2E)
-val PrimaryAccent = Color(0xFF6C63FF)
-val CyanHighlight = Color(0xFF00E5FF)
+val OledBackground = Color(0xFF101117)
+val GlassSurface = Color(0xFF1D1E25)
+val GlassSurfaceElevated = Color(0xFF262835)
+val PrimaryAccent = Color(0xFFE9CC88)
+val PrimaryAccentDark = Color(0xFFF1C573)
+val CyanHighlight = Color(0xFF35EFFF)
+val CyanBadge = Color(0xFF21CAFF)
+val GoldRating = Color(0xFFFFD77A)
 val TextPrimary = Color(0xFFF4F5FA)
 val TextSecondary = Color(0xFF9EA3B5)
 val OutlineColor = Color(0xFF2C2C40)
@@ -32,8 +35,8 @@ val ErrorRed = Color(0xFFFF5C7A)
 
 private val OledColorScheme = darkColorScheme(
     primary = PrimaryAccent,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFF2B2766),
+    onPrimary = Color(0xFF101117),
+    primaryContainer = Color(0xFF3A3320),
     onPrimaryContainer = Color(0xFFE4E2FF),
     secondary = CyanHighlight,
     onSecondary = Color(0xFF00252B),

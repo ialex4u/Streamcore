@@ -17,9 +17,9 @@ data class ContentCategory(
 object ContentUnifier {
     const val TRENDING_MOVIES = "Trending Movies"
     const val POPULAR_SERIES = "Popular Series"
-    const val HINDI_REGIONAL = "Hindi & Regional"
-    const val ANIME = "Anime"
-    const val LIVE_TV = "Live TV"
+    const val HINDI_REGIONAL = "Bollywood & Indian Regional"
+    const val ANIME = "Anime (Sub & Hindi Dub)"
+    const val LIVE_TV = "Live TV & Sports"
 
     val categoryOrder: List<String> = listOf(
         TRENDING_MOVIES,

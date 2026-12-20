@@ -474,6 +474,10 @@
         merged.push(part[i]);
       }
     }
+    for (var k = 0; k < merged.length && k < 8; k++) {
+      merged[k].source = 'Server ' + (k + 1);
+      merged[k].name = 'Server ' + (k + 1);
+    }
     return merged.slice(0, 8);
   }
 
@@ -486,11 +490,11 @@
     var series = cinemetaCatalog('series', '/catalog/series/top.json', 'TvSeries', 24);
     if (series.length) sections.push({ title: 'Popular Series', items: series });
     var regional = archiveCatalog();
-    if (regional.length) sections.push({ title: 'Hindi & Regional', items: regional });
+    if (regional.length) sections.push({ title: 'Bollywood & Indian Regional', items: regional });
     var anime = cinemetaCatalog('series', '/catalog/series/top/genre=Anime.json', 'Anime', 24);
-    if (anime.length) sections.push({ title: 'Anime', items: anime });
+    if (anime.length) sections.push({ title: 'Anime (Sub & Hindi Dub)', items: anime });
     var live = liveItems();
-    if (live.length) sections.push({ title: 'Live TV', items: live });
+    if (live.length) sections.push({ title: 'Live TV & Sports', items: live });
     return sections;
   }
 

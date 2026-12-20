@@ -18,6 +18,9 @@ import com.streamcore.app.ui.components.episodeLabel
 import com.streamcore.app.ui.player.PlayerLinkHandoff
 import com.streamcore.app.ui.player.playerHandoffKey
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -196,53 +199,107 @@ class DetailsViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _uiState.update { it.copy(resolvingEpisodeKey = key, linkError = null) }
 
-            val result = app.addonRuntime.loadLinks(
-                addon = addon.toAddonManifest(),
-                episodeData = episodeData,
-                cachedScript = addon.cachedScript.ifBlank { null },
-            )
+            // Query every enabled add-on in parallel so titles from catalog-only
+            // sources (Anime Kitsu, Cinemeta, ...) still resolve playable streams.
+            val enabledAddons = runCatching { addonDao.getEnabled() }.getOrDefault(emptyList())
+                .ifEmpty { listOf(addon) }
+            val addonsToQuery = enabledAddons.distinctBy { it.id }
 
-            result.fold(
-                onSuccess = { links ->
-                    _uiState.update { it.copy(resolvingEpisodeKey = null, linkError = null) }
-                    if (links.isEmpty()) {
-                        _uiState.update {
-                            it.copy(linkError = "No stream links were found for this episode.")
-                        }
-                    } else {
-                        PlayerLinkHandoff.put(
-                            playerHandoffKey(addon.id, current.mediaUrl, episodeData),
-                            links,
-                        )
-                        val showTitle = current.details?.title.orEmpty().ifBlank { addon.name }
-                        val suffix = episodeLabel(episode.season, episode.episode)
-                            .takeIf { it != "Movie" }
-                            ?.let { " • $it" }
-                            .orEmpty()
-                        _events.emit(
-                            DetailsEvent.OpenPlayer(
-                                addonId = addon.id,
+            val awaited = kotlinx.coroutines.coroutineScope {
+                val deferreds = addonsToQuery.map { installed ->
+                    async {
+                        runCatching {
+                            app.addonRuntime.loadLinks(
+                                addon = installed.toAddonManifest(),
                                 episodeData = episodeData,
-                                title = episode.name.ifBlank { showTitle + suffix },
-                                mediaUrl = current.mediaUrl,
-                                season = episode.season ?: 0,
-                                episode = episode.episode ?: 0,
-                            ),
-                        )
+                                cachedScript = installed.cachedScript.ifBlank { null },
+                            ).getOrNull().orEmpty()
+                        }.getOrDefault(emptyList<com.streamcore.app.engine.StreamLink>())
                     }
-                },
-                onFailure = { error ->
+                }
+                deferreds.awaitAll()
+            }
+            val typedAwaited = awaited as List<List<com.streamcore.app.engine.StreamLink>>
+            val merged: List<com.streamcore.app.engine.StreamLink> =
+                typedAwaited.flatMap { links -> links }
+
+            // Keep only playable HTTP/HTTPS streams compatible with Media3 ExoPlayer.
+            val playable = merged.filter { link ->
+                val url = link.url.trim()
+                url.startsWith("http://", ignoreCase = true) ||
+                    url.startsWith("https://", ignoreCase = true)
+            }.distinctBy { it.url.trim() }
+
+            _uiState.update { it.copy(resolvingEpisodeKey = null, linkError = null) }
+            if (playable.isEmpty()) {
+                // Fall back to the stream-hub.js multi-provider resolver when the
+                // Stremio add-ons returned no direct HTTP links.
+                val hubAddon = addonsToQuery.firstOrNull { installed ->
+                    installed.name.contains("stream", ignoreCase = true) ||
+                        installed.scriptUrl.contains("stream-hub", ignoreCase = true)
+                }
+                val fallbackLinks = if (hubAddon != null) {
+                    runCatching {
+                        app.addonRuntime.loadLinks(
+                            addon = hubAddon.toAddonManifest(),
+                            episodeData = episodeData,
+                            cachedScript = hubAddon.cachedScript.ifBlank { null },
+                        ).getOrNull().orEmpty()
+                    }.getOrDefault(emptyList()).filter { link ->
+                        val url = link.url.trim()
+                        url.startsWith("http://", ignoreCase = true) ||
+                            url.startsWith("https://", ignoreCase = true)
+                    }.distinctBy { it.url.trim() }
+                } else {
+                    emptyList()
+                }
+                val finalLinks = if (fallbackLinks.isNotEmpty()) fallbackLinks else playable
+                if (finalLinks.isEmpty()) {
                     _uiState.update {
-                        it.copy(
-                            resolvingEpisodeKey = null,
-                            linkError = ContentUnifier.maskErrorMessage(
-                                error.message,
-                                "Could not load stream links.",
-                            ),
-                        )
+                        it.copy(linkError = "No stream links were found for this episode.")
                     }
-                },
-            )
+                    return@launch
+                }
+                PlayerLinkHandoff.put(
+                    playerHandoffKey(addon.id, current.mediaUrl, episodeData),
+                    finalLinks,
+                )
+                val showTitle = current.details?.title.orEmpty().ifBlank { addon.name }
+                val suffix = episodeLabel(episode.season, episode.episode)
+                    .takeIf { it != "Movie" }
+                    ?.let { " • $it" }
+                    .orEmpty()
+                _events.emit(
+                    DetailsEvent.OpenPlayer(
+                        addonId = addon.id,
+                        episodeData = episodeData,
+                        title = episode.name.ifBlank { showTitle + suffix },
+                        mediaUrl = current.mediaUrl,
+                        season = episode.season ?: 0,
+                        episode = episode.episode ?: 0,
+                    ),
+                )
+            } else {
+                PlayerLinkHandoff.put(
+                    playerHandoffKey(addon.id, current.mediaUrl, episodeData),
+                    playable,
+                )
+                val showTitle = current.details?.title.orEmpty().ifBlank { addon.name }
+                val suffix = episodeLabel(episode.season, episode.episode)
+                    .takeIf { it != "Movie" }
+                    ?.let { " • $it" }
+                    .orEmpty()
+                _events.emit(
+                    DetailsEvent.OpenPlayer(
+                        addonId = addon.id,
+                        episodeData = episodeData,
+                        title = episode.name.ifBlank { showTitle + suffix },
+                        mediaUrl = current.mediaUrl,
+                        season = episode.season ?: 0,
+                        episode = episode.episode ?: 0,
+                    ),
+                )
+            }
         }
     }
 

@@ -4,10 +4,11 @@ import android.net.Uri
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -31,8 +32,11 @@ import androidx.navigation.navArgument
 import com.streamcore.app.ui.player.PlayerScreen
 import com.streamcore.app.ui.screens.DetailsScreen
 import com.streamcore.app.ui.screens.ExtensionsScreen
+import com.streamcore.app.ui.screens.FindScreen
 import com.streamcore.app.ui.screens.HomeScreen
+import com.streamcore.app.ui.screens.LiveTvScreen
 import com.streamcore.app.ui.screens.LibraryScreen
+import com.streamcore.app.ui.screens.MeScreen
 import com.streamcore.app.ui.screens.SearchScreen
 import com.streamcore.app.ui.screens.SettingsScreen
 import com.streamcore.app.ui.theme.CyanHighlight
@@ -44,6 +48,10 @@ import com.streamcore.app.ui.theme.TextSecondary
 
 object Routes {
     const val HOME = "home"
+    const val FIND = "find"
+    const val TV = "tv"
+    const val DOWNLOAD = "download"
+    const val ME = "me"
     const val SEARCH = "search"
     const val LIBRARY = "library"
     const val EXTENSIONS = "extensions"
@@ -78,11 +86,11 @@ private data class BottomDestination(
 )
 
 private val BottomDestinations = listOf(
-    BottomDestination(Routes.HOME, "Home", Icons.Default.Home),
-    BottomDestination(Routes.SEARCH, "Search", Icons.Default.Search),
-    BottomDestination(Routes.LIBRARY, "Library", Icons.AutoMirrored.Filled.List),
-    BottomDestination(Routes.EXTENSIONS, "Extensions", Icons.Default.Build),
-    BottomDestination(Routes.SETTINGS, "Settings", Icons.Default.Settings),
+    BottomDestination(Routes.HOME, "Home", Icons.Filled.Home),
+    BottomDestination(Routes.FIND, "Find", Icons.Filled.Search),
+    BottomDestination(Routes.TV, "TV", Icons.Filled.Tv),
+    BottomDestination(Routes.DOWNLOAD, "Download", Icons.Filled.Download),
+    BottomDestination(Routes.ME, "Me", Icons.Filled.Person),
 )
 
 @Composable
@@ -92,10 +100,10 @@ fun AppNavigation() {
     val currentRoute = backStackEntry?.destination?.route
     val topLevelRoutes = setOf(
         Routes.HOME,
-        Routes.SEARCH,
-        Routes.LIBRARY,
-        Routes.EXTENSIONS,
-        Routes.SETTINGS,
+        Routes.FIND,
+        Routes.TV,
+        Routes.DOWNLOAD,
+        Routes.ME,
     )
     val showBottomBar = currentRoute in topLevelRoutes
 
@@ -145,15 +153,23 @@ fun AppNavigation() {
                 )
             }
 
-            composable(Routes.SEARCH) {
-                SearchScreen(
+            composable(Routes.FIND) {
+                FindScreen(
                     onOpenDetails = { addonId, mediaUrl ->
                         navController.navigate(Routes.details(addonId, mediaUrl))
                     },
                 )
             }
 
-            composable(Routes.LIBRARY) {
+            composable(Routes.TV) {
+                LiveTvScreen(
+                    onOpenDetails = { addonId, mediaUrl ->
+                        navController.navigate(Routes.details(addonId, mediaUrl))
+                    },
+                )
+            }
+
+            composable(Routes.DOWNLOAD) {
                 LibraryScreen(
                     onOpenDetails = { addonId, mediaUrl ->
                         navController.navigate(Routes.details(addonId, mediaUrl))
@@ -171,6 +187,13 @@ fun AppNavigation() {
                             )
                         }
                     },
+                )
+            }
+
+            composable(Routes.ME) {
+                MeScreen(
+                    onOpenSettings = { navigateToTab(Routes.SETTINGS) },
+                    onOpenExtensions = { navigateToTab(Routes.EXTENSIONS) },
                 )
             }
 
