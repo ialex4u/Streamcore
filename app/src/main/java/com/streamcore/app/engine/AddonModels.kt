@@ -218,9 +218,6 @@ data class StreamLink(
     @SerialName("isDash")
     val isDash: Boolean = false,
     val subtitles: List<SubtitleTrack> = emptyList(),
-    /** True when this link is a full watch page rendered in an ad-blocked WebView. */
-    val isWebPage: Boolean = false,
-    val site: String = "",
 )
 
 @Serializable

@@ -19,14 +19,12 @@ object ContentUnifier {
     const val POPULAR_SERIES = "Popular Series"
     const val HINDI_REGIONAL = "Bollywood & Indian Regional"
     const val ANIME = "Anime (Sub & Hindi Dub)"
-    const val LIVE_TV = "Live TV & Sports"
 
     val categoryOrder: List<String> = listOf(
         TRENDING_MOVIES,
         POPULAR_SERIES,
         HINDI_REGIONAL,
         ANIME,
-        LIVE_TV,
     )
 
     private val URL_PATTERN = Regex("(?i)\\b(?:https?://|stremio://|www\\.)\\S+")
@@ -44,14 +42,10 @@ object ContentUnifier {
 
         for (section in rawSections) {
             for (item in section.items) {
-                if (item.url.isBlank()) continue
+                if (item.url.isBlank() || item.type == TvType.Live) continue
                 val category = categoryForSection(section.title, item)
                 val bucket = buckets.getValue(category)
-                val key = if (item.type == TvType.Live) {
-                    "${item.title.trim().lowercase(Locale.ROOT)}|${item.url}"
-                } else {
-                    "${item.title.trim().lowercase(Locale.ROOT)}|${item.type.name}"
-                }
+                val key = "${item.title.trim().lowercase(Locale.ROOT)}|${item.type.name}"
                 if (key !in bucket) {
                     bucket[key] = item
                 }
@@ -72,7 +66,7 @@ object ContentUnifier {
         categoryOrder.forEach { name -> buckets[name] = LinkedHashMap() }
 
         for (item in items) {
-            if (item.url.isBlank()) continue
+            if (item.url.isBlank() || item.type == TvType.Live) continue
             val category = categoryForItem(item)
             val bucket = buckets.getValue(category)
             val key = "${item.title.trim().lowercase(Locale.ROOT)}|${item.type.name}"
@@ -90,11 +84,6 @@ object ContentUnifier {
     fun categoryForSection(sectionTitle: String, item: MediaItem): String {
         val title = sectionTitle.lowercase(Locale.ROOT)
         return when {
-            item.type == TvType.Live ||
-                title.contains("live") ||
-                title.contains("iptv") ||
-                title.contains("channel") -> LIVE_TV
-
             item.type == TvType.Anime ||
                 title.contains("anime") ||
                 title.contains("kitsu") ||
@@ -117,7 +106,7 @@ object ContentUnifier {
     }
 
     fun categoryForItem(item: MediaItem): String = when (item.type) {
-        TvType.Live -> LIVE_TV
+        TvType.Live -> TRENDING_MOVIES
         TvType.Anime -> ANIME
         TvType.TvSeries -> POPULAR_SERIES
         TvType.Movie -> TRENDING_MOVIES

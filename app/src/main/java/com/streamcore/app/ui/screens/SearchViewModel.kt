@@ -188,7 +188,6 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
                 "Movies" -> result = result.filter { it.type == TvType.Movie }
                 "TV Shows" -> result = result.filter { it.type == TvType.TvSeries }
                 "Anime" -> result = result.filter { it.type == TvType.Anime }
-                "Live Sports" -> result = result.filter { it.type == TvType.Live }
             }
         }
         // Genre

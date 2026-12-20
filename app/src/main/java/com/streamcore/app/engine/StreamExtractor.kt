@@ -21,171 +21,261 @@ import java.util.LinkedHashSet
 import kotlin.coroutines.resume
 
 /**
- * Window-attached 1dp WebView stream sniffer.
- * It loads a TBCPL / w2w.lol watch page, auto-clicks play / server buttons and
- * intercepts .m3u8 / .mp4 / .mpd requests (network + fetch / XHR hooks) for up to
- * 7 seconds. Ad and tracker requests are blocked.
+ * Silent window-attached 1dp WebView stream sniffer.
+ *
+ * It loads a TBCPL / w2w.lol watch page or a direct player route, clicks play buttons
+ * every second, follows nested video iframes (never ad iframes) and intercepts
+ * .m3u8 / .mpd / .mp4 / manifest / playlist requests through both
+ * shouldInterceptRequest and injected fetch / XHR hooks for up to 15 seconds.
+ * Nothing is ever shown on screen. The first captured stream is reported right away
+ * through [onStream], and every captured stream is returned at the end.
  */
 class StreamExtractor(private val context: Context) {
-    suspend fun extractStreams(pageUrl: String): List<StreamLink> = withContext(Dispatchers.Main) {
+    suspend fun extractStreams(
+        pageUrl: String,
+        onStream: ((StreamLink) -> Unit)? = null,
+    ): List<StreamLink> = withContext(Dispatchers.Main) {
         suspendCancellableCoroutine { continuation ->
+            val lock = Any()
             val captured = LinkedHashSet<String>()
             val capturedHeaders = LinkedHashMap<String, Map<String, String>>()
-            val referer = pageUrl
+            val defaultReferer = pageUrl
             val userAgent = USER_AGENT
 
             val activity = (context.applicationContext as? StreamCoreApp)?.currentActivity
             val root = activity?.findViewById<ViewGroup>(android.R.id.content)
+            val handler = Handler(Looper.getMainLooper())
+            val webViews = mutableListOf<WebView>()
+            val clickRunnables = mutableListOf<Runnable>()
+            val loadedFrames = LinkedHashSet<String>()
+            loadedFrames.add(pageUrl)
+            var closed = false
 
-            val webView = WebView(context.applicationContext)
-            val cookieManager = CookieManager.getInstance()
-            cookieManager.setAcceptCookie(true)
-            cookieManager.setAcceptThirdPartyCookies(webView, true)
+            fun makeLink(url: String, headers: Map<String, String>): StreamLink = StreamLink(
+                source = "Server",
+                name = "Server",
+                url = url,
+                referer = headers["Referer"].orEmpty().ifBlank { defaultReferer },
+                headers = headers,
+                isM3u8 = url.contains(".m3u8", ignoreCase = true),
+                isDash = url.contains(".mpd", ignoreCase = true),
+            )
 
-            webView.settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                databaseEnabled = true
-                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                userAgentString = userAgent
-                mediaPlaybackRequiresUserGesture = false
-                allowFileAccess = true
-                allowContentAccess = true
-                setSupportMultipleWindows(false)
+            fun snapshot(): List<StreamLink> = synchronized(lock) {
+                captured.map { url ->
+                    makeLink(url, capturedHeaders[url] ?: mapOf("User-Agent" to userAgent, "Referer" to defaultReferer))
+                }
             }
 
-            if (root != null) {
+            fun recordStream(rawUrl: String, ref: String) {
+                val url = rawUrl.trim()
+                if (url.isBlank() || !isStreamUrl(url) || isBlockedAdUrl(url)) return
+                val headers = mapOf(
+                    "User-Agent" to userAgent,
+                    "Referer" to ref.ifBlank { defaultReferer },
+                )
+                val added = synchronized(lock) {
+                    val isNew = captured.add(url)
+                    if (isNew) capturedHeaders[url] = headers
+                    isNew
+                }
+                if (added && onStream != null) {
+                    val link = makeLink(url, headers)
+                    handler.post { if (!closed) runCatching { onStream.invoke(link) } }
+                }
+            }
+
+            fun cleanup() {
+                if (closed) return
+                closed = true
+                for (runnable in clickRunnables) runCatching { handler.removeCallbacks(runnable) }
+                clickRunnables.clear()
+                for (view in webViews.toList()) {
+                    runCatching { view.stopLoading() }
+                    runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+                    runCatching { view.destroy() }
+                }
+                webViews.clear()
+            }
+
+            fun snifferJs(): String = """
+                (function(){
+                  try {
+                    window.open = function(){ return null; };
+                    if (!window.__scSnifferInstalled) {
+                      window.__scSnifferInstalled = true;
+                      var check = function(u){
+                        try {
+                          if (!u) return;
+                          var abs = new URL(String(u), location.href).href;
+                          var low = abs.toLowerCase();
+                          if (low.indexOf('.m3u8')>-1 || low.indexOf('.mpd')>-1 || low.indexOf('.mp4')>-1 ||
+                              low.indexOf('/manifest')>-1 || low.indexOf('/playlist')>-1 || low.indexOf('m3u8=')>-1 ||
+                              low.indexOf('m3u8?')>-1 || low.indexOf('master.txt')>-1) {
+                            if (window.AndroidSniffer) window.AndroidSniffer.onStreamFound(abs, location.href);
+                          }
+                        } catch(e){}
+                      };
+                      var origFetch = window.fetch;
+                      if (origFetch) {
+                        window.fetch = function(input, init){
+                          try {
+                            var u = (typeof input === 'string') ? input : (input && input.url);
+                            check(u);
+                          } catch(e){}
+                          return origFetch.apply(this, arguments);
+                        };
+                      }
+                      var origOpen = XMLHttpRequest.prototype.open;
+                      XMLHttpRequest.prototype.open = function(method, url){
+                        try { check(url); } catch(e){}
+                        return origOpen.apply(this, arguments);
+                      };
+                    }
+                  } catch(e){}
+                  try {
+                    var frames = document.querySelectorAll('iframe');
+                    frames.forEach(function(f){
+                      try {
+                        var src = f.getAttribute('src') || f.src;
+                        if (src) {
+                          var abs = new URL(src, location.href).href;
+                          if (window.AndroidSniffer) window.AndroidSniffer.onFrameUrl(abs);
+                          try { if (!f.src) f.src = abs; } catch(e){}
+                        }
+                      } catch(e){}
+                    });
+                  } catch(e){}
+                  try {
+                    var nodes = document.querySelectorAll('video, .play, [class*="play"], [id*="play"], .jw-icon-display, .plyr__control--overlaid, button, [class*="server"], [class*="Server"]');
+                    nodes.forEach(function(n){ try { n.click(); } catch(e){} });
+                  } catch(e){}
+                })();
+            """.trimIndent()
+
+            fun attachSniffer(targetUrl: String, isFrame: Boolean): WebView? {
+                if (closed) return null
+                if (isFrame) {
+                    if (!targetUrl.startsWith("http://", true) && !targetUrl.startsWith("https://", true)) return null
+                    if (isBlockedAdUrl(targetUrl)) return null
+                    if (!loadedFrames.add(targetUrl)) return null
+                }
+                val webView = WebView(context.applicationContext)
+                val cookieManager = CookieManager.getInstance()
+                cookieManager.setAcceptCookie(true)
+                cookieManager.setAcceptThirdPartyCookies(webView, true)
+
+                webView.settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    databaseEnabled = true
+                    mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                    userAgentString = userAgent
+                    mediaPlaybackRequiresUserGesture = false
+                    javaScriptCanOpenWindowsAutomatically = false
+                    allowFileAccess = true
+                    allowContentAccess = true
+                    loadWithOverviewMode = true
+                    useWideViewPort = true
+                    setSupportMultipleWindows(false)
+                }
                 val params = ViewGroup.LayoutParams(1, 1)
                 webView.alpha = 0f
-                root.addView(webView, params)
-            }
-
-            val handler = Handler(Looper.getMainLooper())
-            var clickRunnable: Runnable? = null
-
-            val jsInterface = object {
-                @JavascriptInterface
-                fun onStreamFound(url: String, ref: String) {
-                    if (url.isBlank()) return
-                    if (!isStreamUrl(url)) return
-                    if (isBlockedAdUrl(url)) return
-                    captured.add(url)
-                    capturedHeaders[url] = mapOf("User-Agent" to userAgent, "Referer" to ref.ifBlank { referer })
+                if (root != null) {
+                    root.addView(webView, params)
                 }
-            }
-            webView.addJavascriptInterface(jsInterface, "AndroidSniffer")
+                webViews.add(webView)
 
-            webView.webViewClient = object : WebViewClient() {
-                override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                    val url = request?.url?.toString().orEmpty()
-                    if (url.isBlank()) return null
-                    // Aggressive ad / tracker / redirect blocking.
-                    if (isBlockedAdUrl(url)) {
-                        return blockedResponse()
+                val jsInterface = object {
+                    @JavascriptInterface
+                    fun onStreamFound(url: String, ref: String) {
+                        if (closed) return
+                        recordStream(url, ref)
                     }
-                    if (isStreamUrl(url)) {
-                        val reqHeaders = request?.requestHeaders ?: emptyMap()
-                        val ua = reqHeaders["User-Agent"] ?: reqHeaders["user-agent"] ?: userAgent
-                        val ref = reqHeaders["Referer"] ?: reqHeaders["referer"] ?: referer
-                        captured.add(url)
-                        capturedHeaders[url] = mapOf("User-Agent" to ua, "Referer" to ref)
-                    }
-                    return null
-                }
 
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    super.onPageFinished(view, url)
-                    runCatching {
-                        view?.evaluateJavascript(
-                            """
-                            (function(){
-                              try {
-                                window.open = function(){ return null; };
-                                var origFetch = window.fetch;
-                                window.fetch = function(input, init){
-                                  try {
-                                    var u = (typeof input === 'string') ? input : (input && input.url);
-                                    if (u && (u.indexOf('.m3u8')>-1 || u.indexOf('.mpd')>-1 || u.indexOf('.mp4')>-1 || u.indexOf('manifest')>-1 || u.indexOf('playlist')>-1)) {
-                                      if (window.AndroidSniffer) window.AndroidSniffer.onStreamFound(u, location.href);
-                                    }
-                                  } catch(e){}
-                                  return origFetch.apply(this, arguments);
-                                };
-                                var origOpen = XMLHttpRequest.prototype.open;
-                                XMLHttpRequest.prototype.open = function(method, url){
-                                  try {
-                                    if (url && (String(url).indexOf('.m3u8')>-1 || String(url).indexOf('.mpd')>-1 || String(url).indexOf('.mp4')>-1 || String(url).indexOf('manifest')>-1 || String(url).indexOf('playlist')>-1)) {
-                                      if (window.AndroidSniffer) window.AndroidSniffer.onStreamFound(String(url), location.href);
-                                    }
-                                  } catch(e){}
-                                  return origOpen.apply(this, arguments);
-                                };
-                              } catch(e){}
-                              try {
-                                var nodes = document.querySelectorAll('button, .play, [class*="play"], video, iframe, [class*="server"], [class*="Server"]');
-                                nodes.forEach(function(n){ try { n.click(); } catch(e){} });
-                                var iframes = document.querySelectorAll('iframe');
-                                iframes.forEach(function(f){
-                                  try {
-                                    var src = f.getAttribute('src');
-                                    if (src) { f.src = src; }
-                                  } catch(e){}
-                                });
-                              } catch(e){}
-                            })();
-                            """.trimIndent(),
-                            null,
-                        )
-                    }
-                    val runnable = object : Runnable {
-                        override fun run() {
-                            runCatching {
-                                view?.evaluateJavascript(
-                                    """
-                                    try {
-                                        var nodes = document.querySelectorAll('button, .play, [class*="play"], video, iframe, [class*="server"], [class*="Server"]');
-                                        nodes.forEach(function(n){ try { n.click(); } catch(e){} });
-                                    } catch(e){}
-                                    """.trimIndent(),
-                                    null,
-                                )
+                    @JavascriptInterface
+                    fun onFrameUrl(url: String) {
+                        if (closed) return
+                        handler.post {
+                            if (!closed && webViews.size < 6) {
+                                attachSniffer(url, isFrame = true)
                             }
-                            handler.postDelayed(this, 1200L)
                         }
                     }
-                    clickRunnable = runnable
-                    handler.postDelayed(runnable, 1200L)
                 }
+                webView.addJavascriptInterface(jsInterface, "AndroidSniffer")
+
+                webView.webViewClient = object : WebViewClient() {
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                    ): WebResourceResponse? {
+                        val url = request?.url?.toString().orEmpty()
+                        if (url.isBlank()) return null
+                        if (isBlockedAdUrl(url)) {
+                            return blockedResponse()
+                        }
+                        if (isStreamUrl(url)) {
+                            val reqHeaders = request?.requestHeaders ?: emptyMap()
+                            val ua = reqHeaders.entries.firstOrNull {
+                                it.key.equals("User-Agent", ignoreCase = true)
+                            }?.value ?: userAgent
+                            val ref = reqHeaders.entries.firstOrNull {
+                                it.key.equals("Referer", ignoreCase = true)
+                            }?.value ?: defaultReferer
+                            val headers = mapOf("User-Agent" to ua, "Referer" to ref)
+                            val added = synchronized(lock) {
+                                val isNew = captured.add(url)
+                                if (isNew) capturedHeaders[url] = headers
+                                isNew
+                            }
+                            if (added && onStream != null) {
+                                val link = makeLink(url, headers)
+                                handler.post { if (!closed) runCatching { onStream.invoke(link) } }
+                            }
+                        }
+                        return null
+                    }
+
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                    ): Boolean {
+                        val target = request?.url?.toString().orEmpty()
+                        val scheme = request?.url?.scheme.orEmpty().lowercase()
+                        if (scheme != "http" && scheme != "https") return true
+                        if (isBlockedAdUrl(target)) return true
+                        return false
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        if (closed) return
+                        runCatching { view?.evaluateJavascript(snifferJs(), null) }
+                        val runnable = object : Runnable {
+                            override fun run() {
+                                if (closed) return
+                                runCatching { view?.evaluateJavascript(snifferJs(), null) }
+                                handler.postDelayed(this, 1000L)
+                            }
+                        }
+                        clickRunnables.add(runnable)
+                        handler.postDelayed(runnable, 1000L)
+                    }
+                }
+                webView.loadUrl(targetUrl)
+                return webView
             }
 
             continuation.invokeOnCancellation {
-                handler.post {
-                    runCatching { clickRunnable?.let { handler.removeCallbacks(it) } }
-                    runCatching { webView.stopLoading() }
-                    runCatching { (webView.parent as? ViewGroup)?.removeView(webView) }
-                    runCatching { webView.destroy() }
-                }
+                handler.post { cleanup() }
             }
 
-            webView.loadUrl(pageUrl)
+            attachSniffer(pageUrl, isFrame = false)
 
             val timeoutRunnable = Runnable {
-                val links = captured.map { url ->
-                    val h = capturedHeaders[url] ?: mapOf("User-Agent" to userAgent, "Referer" to referer)
-                    StreamLink(
-                        source = "Server",
-                        name = "Server",
-                        url = url,
-                        referer = h["Referer"].orEmpty().ifBlank { referer },
-                        headers = h,
-                        isM3u8 = url.contains(".m3u8", ignoreCase = true),
-                        isDash = url.contains(".mpd", ignoreCase = true),
-                    )
-                }
-                runCatching { clickRunnable?.let { handler.removeCallbacks(it) } }
-                runCatching { webView.stopLoading() }
-                runCatching { (webView.parent as? ViewGroup)?.removeView(webView) }
-                runCatching { webView.destroy() }
+                val links = snapshot()
+                cleanup()
                 if (continuation.isActive) continuation.resume(links)
             }
             handler.postDelayed(timeoutRunnable, TIMEOUT_MS)
@@ -193,7 +283,7 @@ class StreamExtractor(private val context: Context) {
     }
 
     companion object {
-        const val TIMEOUT_MS = 7000L
+        const val TIMEOUT_MS = 15000L
 
         const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
@@ -222,7 +312,7 @@ class StreamExtractor(private val context: Context) {
                 "propellerads", "popcash", "adsterra", "hilltopads", "juicyads", "exoclick", "clickadu",
                 "onclickads", "mgid.com", "revcontent", "bidvertiser", "zeropark", "trafficjunky",
                 "pushnotifications", "onesignal", "cloudflareinsights", "histats", "statcounter",
-                "yandex", "adfox", "criteo", "taboola", "adroll", "sharethrough", "teads",
+                "yandex", "adfox", "criteo", "adroll", "sharethrough", "teads",
                 "redirect", "redir.", "go.php", "out.php", "click.php", "/ads/", "/ad/",
                 "popunder", "popup", "interstitial", "downloadnow", "installapp", "smartlink",
             )

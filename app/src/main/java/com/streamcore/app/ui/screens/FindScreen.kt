@@ -57,7 +57,7 @@ import com.streamcore.app.ui.theme.PrimaryAccent
 import com.streamcore.app.ui.theme.TextPrimary
 import com.streamcore.app.ui.theme.TextSecondary
 
-private val typeFilters = listOf("All Type", "Movies", "TV Shows", "Anime", "Live Sports")
+private val typeFilters = listOf("All Type", "Movies", "TV Shows", "Anime")
 private val genreFilters = listOf("All Genre", "Action", "Comedy", "Thriller", "Drama", "Sci-Fi", "Romance", "Horror")
 private val platformFilters = listOf("All Platform", "Netflix", "JioHotstar", "Z5", "Prime Video", "SonyLIV")
 private val languageFilters = listOf("All", "Hindi", "English", "Tamil", "Telugu", "Malayalam", "Kannada")

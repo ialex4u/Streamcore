@@ -8,7 +8,6 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -33,7 +32,6 @@ import com.streamcore.app.ui.player.PlayerScreen
 import com.streamcore.app.ui.screens.DetailsScreen
 import com.streamcore.app.ui.screens.FindScreen
 import com.streamcore.app.ui.screens.HomeScreen
-import com.streamcore.app.ui.screens.LiveTvScreen
 import com.streamcore.app.ui.screens.LibraryScreen
 import com.streamcore.app.ui.screens.MeScreen
 import com.streamcore.app.ui.screens.SearchScreen
@@ -48,7 +46,6 @@ import com.streamcore.app.ui.theme.TextSecondary
 object Routes {
     const val HOME = "home"
     const val FIND = "find"
-    const val TV = "tv"
     const val DOWNLOAD = "download"
     const val ME = "me"
     const val SEARCH = "search"
@@ -87,7 +84,6 @@ private data class BottomDestination(
 private val BottomDestinations = listOf(
     BottomDestination(Routes.HOME, "Home", Icons.Filled.Home),
     BottomDestination(Routes.FIND, "Find", Icons.Filled.Search),
-    BottomDestination(Routes.TV, "TV", Icons.Filled.Tv),
     BottomDestination(Routes.DOWNLOAD, "Download", Icons.Filled.Download),
     BottomDestination(Routes.ME, "Me", Icons.Filled.Person),
 )
@@ -100,7 +96,6 @@ fun AppNavigation() {
     val topLevelRoutes = setOf(
         Routes.HOME,
         Routes.FIND,
-        Routes.TV,
         Routes.DOWNLOAD,
         Routes.ME,
     )
@@ -153,14 +148,6 @@ fun AppNavigation() {
 
             composable(Routes.FIND) {
                 FindScreen(
-                    onOpenDetails = { addonId, mediaUrl ->
-                        navController.navigate(Routes.details(addonId, mediaUrl))
-                    },
-                )
-            }
-
-            composable(Routes.TV) {
-                LiveTvScreen(
                     onOpenDetails = { addonId, mediaUrl ->
                         navController.navigate(Routes.details(addonId, mediaUrl))
                     },

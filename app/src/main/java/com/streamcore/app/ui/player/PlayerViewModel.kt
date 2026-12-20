@@ -21,11 +21,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
@@ -81,6 +85,11 @@ object PlayerLinkHandoff {
     @Volatile
     private var links: List<StreamLink>? = null
 
+    private val latest = ConcurrentHashMap<String, List<StreamLink>>()
+
+    private val _updates = MutableSharedFlow<Pair<String, List<StreamLink>>>(extraBufferCapacity = 8)
+    val updates: SharedFlow<Pair<String, List<StreamLink>>> = _updates.asSharedFlow()
+
     @Synchronized
     fun put(handoffKey: String, preloaded: List<StreamLink>) {
         key = handoffKey
@@ -94,6 +103,19 @@ object PlayerLinkHandoff {
         key = null
         links = null
         return if (currentKey == handoffKey && !currentLinks.isNullOrEmpty()) currentLinks else null
+    }
+
+    /** Shares extra extracted servers (Server 2 / Server 3) with the open player. */
+    fun publish(handoffKey: String, updated: List<StreamLink>) {
+        if (updated.isEmpty()) return
+        latest[handoffKey] = updated
+        _updates.tryEmit(handoffKey to updated)
+    }
+
+    fun latestFor(handoffKey: String): List<StreamLink> = latest[handoffKey].orEmpty()
+
+    fun clearLatest(handoffKey: String) {
+        latest.remove(handoffKey)
     }
 }
 
@@ -117,10 +139,24 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private var loadedKey: String? = null
     private var loadJob: Job? = null
 
+    @Volatile
+    private var currentHandoffKey: String? = null
+
     init {
         viewModelScope.launch {
             app.settingsDataStore.settings.collect { settings ->
                 _uiState.update { current -> current.copy(settings = settings) }
+            }
+        }
+        viewModelScope.launch {
+            PlayerLinkHandoff.updates.collect { (key, updated) ->
+                if (key != currentHandoffKey) return@collect
+                val current = _uiState.value
+                if (current.links.isEmpty()) return@collect
+                val merged = (current.links + updated).distinctBy { it.url }.take(3)
+                if (merged != current.links) {
+                    _uiState.update { state -> state.copy(links = merged) }
+                }
             }
         }
     }
@@ -426,6 +462,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         val handoffKey = playerHandoffKey(addonId, mediaUrl, episodeData)
+        currentHandoffKey = handoffKey
         val allLinks = PlayerLinkHandoff.take(handoffKey) ?: run {
             if (addon != null) {
                 val linksResult = app.addonRuntime.loadLinks(
@@ -445,16 +482,27 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
                     return
                 }
             } else {
-                val nativeLinks = streamEngine.loadLinks(episodeData, showTitle.ifBlank { title })
+                val nativeLinks = streamEngine.loadLinks(
+                    episodeData = episodeData,
+                    title = showTitle.ifBlank { title },
+                    mediaPageUrl = mediaUrl,
+                    isSeries = episodes.isNotEmpty() || episode > 0,
+                    season = season,
+                    episode = episode,
+                )
                 if (gen != generation.get()) return
                 nativeLinks
             }
         }
         if (gen != generation.get()) return
 
-        val links = allLinks.filter { it.url.isNotBlank() }
+        val pending = PlayerLinkHandoff.latestFor(handoffKey)
+        val links = (allLinks + pending)
+            .filter { it.url.isNotBlank() }
+            .distinctBy { it.url }
+            .take(3)
         if (links.isEmpty()) {
-            fail(gen, "No working stream available for this title right now.")
+            fail(gen, "No playable video stream found for this title")
             return
         }
 

@@ -200,17 +200,29 @@ class StreamEngine(private val context: Context) {
     }
 
     /**
-     * Resolve playable links for a TBCPL / w2w.lol watch page.
-     * 1. Run the window-attached sniffer for up to 7 seconds across the matched watch URLs.
-     * 2. Always keep the ad-blocked watch page as a fallback server so the user can watch
-     *    inside the app even when the site uses an interactive player.
+     * Resolve real playable .m3u8 / .mp4 / .mpd links for a TBCPL / w2w.lol title.
+     * Exact watch URLs and direct TMDB / IMDb player routes on the TBCPL / w2w.lol
+     * sites run in parallel (up to 4 candidates) inside a silent 15-second WebView race.
+     * [onLinksChanged] fires as soon as the first stream is captured and again when
+     * more servers are found, so the native Media3 player can open at once.
      */
-    suspend fun loadLinks(episodeData: String, title: String): List<StreamLink> {
+    suspend fun loadLinks(
+        episodeData: String,
+        title: String,
+        mediaPageUrl: String = "",
+        isSeries: Boolean = false,
+        season: Int = 0,
+        episode: Int = 0,
+        onLinksChanged: ((List<StreamLink>) -> Unit)? = null,
+    ): List<StreamLink> {
         val watchUrls = LinkedHashSet<String>()
         val parts = episodeData.split("||", "|", "\n").map { it.trim() }.filter {
             it.startsWith("http://", true) || it.startsWith("https://", true)
         }
         watchUrls.addAll(parts)
+        if (mediaPageUrl.startsWith("http://", true) || mediaPageUrl.startsWith("https://", true)) {
+            watchUrls.add(mediaPageUrl.trim())
+        }
         for (url in parts) {
             watchUrls.addAll(StreamCatalogCache.relatedServerUrls(url))
         }
@@ -222,59 +234,117 @@ class StreamEngine(private val context: Context) {
                 found.firstOrNull()?.url?.let { watchUrls.add(it) }
             }
         }
-        val urls = watchUrls.filter { it.startsWith("http://", true) || it.startsWith("https://", true) }
+        val baseWatchUrls = watchUrls
+            .filter { it.startsWith("http://", true) || it.startsWith("https://", true) }
             .distinct()
-            .take(4)
-        if (urls.isEmpty()) return emptyList()
 
-        val direct = Collections.synchronizedList(mutableListOf<StreamLink>())
-        val seen = Collections.synchronizedSet(mutableSetOf<String>())
+        // Look for a TMDB / IMDb id in the URL or in the watch page HTML.
+        val idSourceUrl = baseWatchUrls.firstOrNull()
+        val idHtml = idSourceUrl?.let { runCatching { withTimeoutOrNull(5000L) { fetchHtml(it) } }.getOrNull() }
+        val idText = baseWatchUrls.joinToString(" ") + " " + mediaPageUrl + " " + idHtml.orEmpty()
+        val tmdbId = Regex("themoviedb\\.org/(?:movie|tv)/(\\d+)").find(idText)?.groupValues?.getOrNull(1)
+            ?: Regex("(?i)tmdb[_\\- ]?id[=\"':\\s]+(\\d+)").find(idText)?.groupValues?.getOrNull(1)
+            ?: Regex("(?i)data-tmdb-id[=\"']?(\\d+)").find(idText)?.groupValues?.getOrNull(1)
+        val imdbId = Regex("tt\\d{7,10}").find(idText)?.value
+        val routes = directPlayerRoutes(tmdbId, imdbId, isSeries, season, episode)
+
+        // Up to 4 candidates run in parallel: exact watch URLs first, then direct player routes.
+        val candidates = LinkedHashSet<String>()
+        for (url in baseWatchUrls) {
+            if (candidates.size >= 2) break
+            candidates.add(url)
+        }
+        for (route in routes) {
+            if (candidates.size >= 4) break
+            candidates.add(route)
+        }
+        for (url in baseWatchUrls) {
+            if (candidates.size >= 4) break
+            candidates.add(url)
+        }
+        if (candidates.isEmpty()) return emptyList()
+
+        val direct = mutableListOf<StreamLink>()
+        val seen = mutableSetOf<String>()
+        val lock = Any()
+
+        fun snapshot(): List<StreamLink> = synchronized(lock) {
+            direct.take(3).mapIndexed { index, link ->
+                link.copy(source = "Server ${index + 1}", name = "Server ${index + 1}")
+            }
+        }
 
         fun addDirect(links: List<StreamLink>) {
-            for (link in links) {
-                val linkUrl = link.url.trim()
-                if (linkUrl.isBlank()) continue
-                if (!seen.add(linkUrl)) continue
-                if (direct.size >= 3) return
-                direct += link.copy(isWebPage = false, isM3u8 = link.isM3u8 || linkUrl.contains(".m3u8", true), isDash = link.isDash || linkUrl.contains(".mpd", true))
+            var changed = false
+            synchronized(lock) {
+                for (link in links) {
+                    val linkUrl = link.url.trim()
+                    if (linkUrl.isBlank()) continue
+                    if (linkUrl in seen) continue
+                    if (direct.size >= 3) break
+                    seen.add(linkUrl)
+                    direct += link.copy(
+                        isM3u8 = link.isM3u8 || linkUrl.contains(".m3u8", true),
+                        isDash = link.isDash || linkUrl.contains(".mpd", true),
+                    )
+                    changed = true
+                }
+            }
+            if (changed) {
+                val current = snapshot()
+                runCatching { onLinksChanged?.invoke(current) }
             }
         }
 
         coroutineScope {
             val jobs = mutableListOf<Job>()
-            for (url in urls) {
+            for (url in candidates) {
                 jobs += launch(Dispatchers.IO) {
                     runCatching { addDirect(fetchDirectStreams(url)) }
                 }
                 jobs += launch(Dispatchers.Main) {
                     runCatching {
-                        val links = withTimeoutOrNull(7500L) { extractor.extractStreams(url) } ?: emptyList()
+                        val links = withTimeoutOrNull(StreamExtractor.TIMEOUT_MS + 1000L) {
+                            extractor.extractStreams(url) { first -> addDirect(listOf(first)) }
+                        } ?: emptyList()
                         addDirect(links)
                     }
                 }
             }
-            val finished = withTimeoutOrNull(9500L) { jobs.joinAll() }
+            val finished = withTimeoutOrNull(StreamExtractor.TIMEOUT_MS + 2500L) { jobs.joinAll() }
             if (finished == null) jobs.forEach { it.cancel() }
         }
 
-        val result = mutableListOf<StreamLink>()
-        direct.toList().take(3).forEachIndexed { index, link ->
-            result += link.copy(source = "Server ${index + 1}", name = "Server ${index + 1}")
-        }
-        for (url in urls) {
-            if (result.size >= 3) break
-            val serverNo = result.size + 1
-            result += StreamLink(
-                source = "Server $serverNo",
-                name = "Server $serverNo",
-                url = url,
-                referer = url,
-                headers = mapOf("User-Agent" to USER_AGENT, "Referer" to url),
-                isWebPage = true,
-                site = hostOf(url).orEmpty(),
-            )
-        }
-        return result
+        return snapshot()
+    }
+
+    /** Direct player routes on TBCPL / w2w.lol sites for a known TMDB / IMDb id. */
+    private fun directPlayerRoutes(
+        tmdbId: String?,
+        imdbId: String?,
+        isSeries: Boolean,
+        season: Int,
+        episode: Int,
+    ): List<String> {
+        val id = tmdbId?.takeIf { it.isNotBlank() } ?: imdbId?.takeIf { it.isNotBlank() } ?: return emptyList()
+        val s = season.coerceAtLeast(1)
+        val e = episode.coerceAtLeast(1)
+        return if (!isSeries) listOf(
+            "https://rivestream.app/embed?type=movie&id=$id",
+            "https://1waves.gd/movie/$id",
+            "https://1flow.st/movie/$id",
+            "https://flickystream.mov/movie/$id",
+            "https://primeflix.to/movie/$id",
+            "https://netplayz.top/movie/$id",
+        ) else listOf(
+            "https://rivestream.app/embed?type=tv&id=$id&season=$s&episode=$e",
+            "https://1waves.gd/tv/$id/$s/$e",
+            "https://1waves.gd/tv/$id",
+            "https://1flow.st/tv/$id",
+            "https://flickystream.mov/tv/$id",
+            "https://primeflix.to/tv/$id",
+            "https://netplayz.top/tv/$id",
+        )
     }
 
     private suspend fun scrapeHome(host: String): List<MediaItem> {

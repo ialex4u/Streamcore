@@ -15,6 +15,7 @@ import com.streamcore.app.engine.ContentUnifier
 import com.streamcore.app.engine.StreamEngine
 import com.streamcore.app.engine.EpisodeItem
 import com.streamcore.app.engine.MediaDetails
+import com.streamcore.app.engine.StreamLink
 import com.streamcore.app.ui.components.episodeLabel
 import com.streamcore.app.ui.player.PlayerLinkHandoff
 import com.streamcore.app.ui.player.playerHandoffKey
@@ -30,6 +31,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 sealed interface DetailsEvent {
     data class OpenPlayer(
@@ -180,42 +182,61 @@ class DetailsViewModel(application: Application) : AndroidViewModel(application)
         val key = episodeKey(episode)
         val episodeData = episode.data.ifBlank { episode.id }
         val addonId = current.addonId.ifBlank { "streamcore" }
+        val handoffKey = playerHandoffKey(addonId, current.mediaUrl, episodeData)
+        val showTitle = current.details?.title.orEmpty().ifBlank { "StreamCore" }
+        val suffix = episodeLabel(episode.season, episode.episode)
+            .takeIf { it != "Movie" }
+            ?.let { " • $it" }
+            .orEmpty()
+        val playTitle = episode.name.ifBlank { showTitle + suffix }
+        val details = current.details
 
         viewModelScope.launch {
             _uiState.update { it.copy(resolvingEpisodeKey = key, linkError = null) }
+            val opened = AtomicBoolean(false)
+
+            fun openPlayerLinks(fullLinks: List<StreamLink>) {
+                if (fullLinks.isEmpty()) return
+                if (opened.compareAndSet(false, true)) {
+                    PlayerLinkHandoff.put(handoffKey, fullLinks)
+                    _uiState.update { it.copy(resolvingEpisodeKey = null, linkError = null) }
+                    viewModelScope.launch {
+                        _events.emit(
+                            DetailsEvent.OpenPlayer(
+                                addonId = addonId,
+                                episodeData = episodeData,
+                                title = playTitle,
+                                mediaUrl = current.mediaUrl,
+                                season = episode.season ?: 0,
+                                episode = episode.episode ?: 0,
+                            ),
+                        )
+                    }
+                } else {
+                    PlayerLinkHandoff.publish(handoffKey, fullLinks)
+                }
+            }
 
             val links = runCatching {
-                streamEngine.loadLinks(episodeData, current.details?.title.orEmpty())
+                streamEngine.loadLinks(
+                    episodeData = episodeData,
+                    title = details?.title.orEmpty(),
+                    mediaPageUrl = current.mediaUrl,
+                    isSeries = details != null && details.type != com.streamcore.app.engine.TvType.Movie,
+                    season = episode.season ?: 0,
+                    episode = episode.episode ?: 0,
+                    onLinksChanged = { snapshot -> openPlayerLinks(snapshot) },
+                )
             }.getOrDefault(emptyList()).filter { link ->
                 val url = link.url.trim()
                 url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
             }.distinctBy { it.url.trim() }
 
-            _uiState.update { it.copy(resolvingEpisodeKey = null, linkError = null) }
-            if (links.isEmpty()) {
-                _uiState.update { it.copy(linkError = "No working stream available for this title right now.") }
-                return@launch
+            if (links.isNotEmpty()) openPlayerLinks(links)
+            _uiState.update { it.copy(resolvingEpisodeKey = null) }
+            if (links.isEmpty() && !opened.get()) {
+                _uiState.update { it.copy(linkError = "No playable video stream found for this title") }
             }
-
-            PlayerLinkHandoff.put(
-                playerHandoffKey(addonId, current.mediaUrl, episodeData),
-                links,
-            )
-            val showTitle = current.details?.title.orEmpty().ifBlank { "StreamCore" }
-            val suffix = episodeLabel(episode.season, episode.episode)
-                .takeIf { it != "Movie" }
-                ?.let { " • $it" }
-                .orEmpty()
-            _events.emit(
-                DetailsEvent.OpenPlayer(
-                    addonId = addonId,
-                    episodeData = episodeData,
-                    title = episode.name.ifBlank { showTitle + suffix },
-                    mediaUrl = current.mediaUrl,
-                    season = episode.season ?: 0,
-                    episode = episode.episode ?: 0,
-                ),
-            )
         }
     }
 
@@ -254,7 +275,16 @@ class DetailsViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
 
-            val links = runCatching { streamEngine.loadLinks(episodeData, details.title) }.getOrDefault(emptyList())
+            val links = runCatching {
+                streamEngine.loadLinks(
+                    episodeData = episodeData,
+                    title = details.title,
+                    mediaPageUrl = current.mediaUrl,
+                    isSeries = details.type != com.streamcore.app.engine.TvType.Movie,
+                    season = episode.season ?: 0,
+                    episode = episode.episode ?: 0,
+                )
+            }.getOrDefault(emptyList())
             val direct = links.filter { it.url.isNotBlank() && it.isDirectDownloadable() }
             if (direct.isEmpty()) {
                 _uiState.update {

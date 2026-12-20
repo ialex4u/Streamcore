@@ -254,7 +254,6 @@ fun PlayerScreen(
     viewModel: PlayerViewModel = viewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
-    val isWebFallback = state.selectedLink?.isWebPage == true
     val context = LocalContext.current
     val activity = remember(context) { context.findPlayerActivity() }
     val window = activity?.window
@@ -346,7 +345,6 @@ fun PlayerScreen(
 
     fun saveCurrent() {
         val requestLink = viewModel.uiState.value.playRequest?.link ?: return
-        if (requestLink.isWebPage) return
         val currentItem = exoPlayer.currentMediaItem ?: return
         if (currentItem.mediaId != requestLink.url) return
         val duration = exoPlayer.duration
@@ -472,12 +470,6 @@ fun PlayerScreen(
     val request = state.playRequest
     LaunchedEffect(request?.id) {
         val activeRequest = request ?: return@LaunchedEffect
-        if (activeRequest.link.isWebPage) {
-            linkHolder.link = null
-            runCatching { exoPlayer.pause() }
-            interactionTick++
-            return@LaunchedEffect
-        }
         linkHolder.link = activeRequest.link
         audioOverride = false
         scrubPosition = null
@@ -562,31 +554,9 @@ fun PlayerScreen(
             modifier = Modifier.fillMaxSize(),
         )
 
-        // Ad-blocked watch page fallback with a server switcher bar.
-        if (isWebFallback) {
-            val selected = state.selectedLink
-            if (selected != null) {
-                WebFallbackOverlay(
-                    url = selected.url,
-                    links = state.links,
-                    selectedIndex = state.selectedLinkIndex,
-                    onSelect = { index ->
-                        val position = exoPlayer.currentPosition.coerceAtLeast(0L)
-                        val playWhenReady = exoPlayer.playWhenReady
-                        viewModel.selectSource(index, position, playWhenReady)
-                    },
-                    onBack = {
-                        saveCurrent()
-                        onBack()
-                    },
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-        }
-
         // Touch layer: single tap toggles the HUD, double tap seeks, vertical drags change
         // brightness on the left half and volume on the right half.
-        if (!isWebFallback && !locked && !state.isLoading && state.error == null) {
+        if (!locked && !state.isLoading && state.error == null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -906,7 +876,7 @@ fun PlayerScreen(
 
         // Full HUD overlay.
         AnimatedVisibility(
-            visible = controlsVisible && !locked && !state.isLoading && state.error == null && !isWebFallback,
+            visible = controlsVisible && !locked && !state.isLoading && state.error == null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize(),
@@ -1533,133 +1503,6 @@ private fun formatTag(link: StreamLink): String {
         link.isDash || cleanUrl.contains(".mpd") -> "DASH"
         else -> "MP4"
     }
-}
-
-@Composable
-private fun WebFallbackOverlay(
-    url: String,
-    links: List<StreamLink>,
-    selectedIndex: Int,
-    onSelect: (Int) -> Unit,
-    onBack: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Column(modifier = modifier.background(Color.Black)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color.Black)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            HudCircleButton(
-                icon = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "Back",
-                onClick = onBack,
-            )
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                links.forEachIndexed { index, _ ->
-                    val selected = index == selectedIndex
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = if (selected) PrimaryAccent else GlassSurface,
-                        contentColor = if (selected) Color(0xFF101117) else TextPrimary,
-                        modifier = Modifier.clickable { onSelect(index) },
-                    ) {
-                        Text(
-                            text = "Server ${index + 1}",
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
-                    }
-                }
-            }
-        }
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            AdBlockedWebView(url = url, modifier = Modifier.fillMaxSize())
-        }
-    }
-}
-
-/**
- * Ad-blocked WebView used for the guaranteed watch-page fallback (movies, series,
- * anime and Live TV). It blocks popups, redirects and ad / tracker requests.
- */
-@Composable
-fun AdBlockedWebView(
-    url: String,
-    modifier: Modifier = Modifier,
-) {
-    val baseHost = remember(url) {
-        runCatching { Uri.parse(url).host.orEmpty().removePrefix("www.") }.getOrDefault("")
-    }
-    AndroidView(
-        factory = { ctx ->
-            WebView(ctx).apply {
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.databaseEnabled = true
-                settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                settings.mediaPlaybackRequiresUserGesture = false
-                settings.setSupportMultipleWindows(false)
-                settings.javaScriptCanOpenWindowsAutomatically = false
-                settings.userAgentString = StreamExtractor.USER_AGENT
-                settings.loadWithOverviewMode = true
-                settings.useWideViewPort = true
-                CookieManager.getInstance().setAcceptCookie(true)
-                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                webChromeClient = WebChromeClient()
-                webViewClient = object : WebViewClient() {
-                    override fun shouldInterceptRequest(
-                        view: WebView?,
-                        request: WebResourceRequest?,
-                    ): WebResourceResponse? {
-                        val reqUrl = request?.url?.toString().orEmpty()
-                        if (reqUrl.isNotBlank() && StreamExtractor.isBlockedAdUrl(reqUrl)) {
-                            return StreamExtractor.blockedResponse()
-                        }
-                        return null
-                    }
-
-                    override fun shouldOverrideUrlLoading(
-                        view: WebView?,
-                        request: WebResourceRequest?,
-                    ): Boolean {
-                        val target = request?.url?.toString().orEmpty()
-                        val scheme = request?.url?.scheme.orEmpty().lowercase(Locale.ROOT)
-                        if (scheme != "http" && scheme != "https") return true
-                        if (StreamExtractor.isBlockedAdUrl(target)) {
-                            val host = request?.url?.host.orEmpty().removePrefix("www.")
-                            val sameHost = baseHost.isNotBlank() && (host == baseHost || host.endsWith(".$baseHost"))
-                            if (!sameHost) return true
-                        }
-                        return false
-                    }
-
-                    override fun onPageFinished(view: WebView?, loadedUrl: String?) {
-                        super.onPageFinished(view, loadedUrl)
-                        runCatching {
-                            view?.evaluateJavascript(
-                                "(function(){try{window.open=function(){return null;};}catch(e){}})();",
-                                null,
-                            )
-                        }
-                    }
-                }
-                loadUrl(url)
-            }
-        },
-        update = { view ->
-            if (view.url != url) view.loadUrl(url)
-        },
-        modifier = modifier,
-    )
 }
 
 @Composable
