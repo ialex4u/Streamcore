@@ -15,12 +15,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
+import java.util.Collections
+import java.util.Locale
 
 data class LiveChannel(
     val id: String,
@@ -45,7 +43,6 @@ data class LiveTvUiState(
 )
 
 class LiveTvViewModel(application: Application) : AndroidViewModel(application) {
-    private val json = Json { ignoreUnknownKeys = true; isLenient = true; coerceInputValues = true }
     private val _uiState = MutableStateFlow(LiveTvUiState())
     val uiState: StateFlow<LiveTvUiState> = _uiState.asStateFlow()
 
@@ -72,26 +69,13 @@ class LiveTvViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(selectedChannel = channel) }
     }
 
+    fun refresh() {
+        viewModelScope.launch { loadChannels() }
+    }
+
     private suspend fun loadChannels() {
         _uiState.update { it.copy(isLoading = true, error = null) }
-        val loaded = runCatching {
-            coroutineScope {
-                val deferreds = mutableListOf<kotlinx.coroutines.Deferred<List<LiveChannel>>>()
-                deferreds += async(Dispatchers.IO) { fetchIptvOrg() }
-                val m3uUrls = listOf(
-                    "https://iptv-org.github.io/iptv/countries/in.m3u",
-                    "https://iptv-org.github.io/iptv/countries/us.m3u",
-                    "https://iptv-org.github.io/iptv/categories/sports.m3u",
-                    "https://iptv-org.github.io/iptv/categories/news.m3u",
-                    "https://iptv-org.github.io/iptv/categories/movies.m3u",
-                    "https://iptv-org.github.io/iptv/categories/entertainment.m3u",
-                )
-                m3uUrls.forEach { url -> deferreds += async(Dispatchers.IO) { fetchM3u(url) } }
-                deferreds += async(Dispatchers.IO) { fetchTbcplSources() }
-                deferreds.awaitAll().flatten()
-            }
-        }.getOrDefault(emptyList())
-
+        val loaded = runCatching { fetchTbcplSources() }.getOrDefault(emptyList())
         val deduped = loaded.distinctBy { it.url }
         _uiState.update {
             it.copy(
@@ -103,134 +87,129 @@ class LiveTvViewModel(application: Application) : AndroidViewModel(application) 
         applyFilters()
     }
 
-    private suspend fun fetchIptvOrg(): List<LiveChannel> = withContext(Dispatchers.IO) {
-        runCatching {
-            val streamsText = fetchText("https://iptv-org.github.io/api/streams.json")
-            val channelsText = fetchText("https://iptv-org.github.io/api/channels.json")
-            val streams = json.parseToJsonElement(streamsText.orEmpty()) as? JsonArray ?: JsonArray(emptyList())
-            val channels = json.parseToJsonElement(channelsText.orEmpty()) as? JsonArray ?: JsonArray(emptyList())
-            val channelMap = channels.mapNotNull { it as? JsonObject }.associateBy { it.str("id") }
-            val result = mutableListOf<LiveChannel>()
-            for (stream in streams) {
-                val obj = stream as? JsonObject ?: continue
-                val url = obj.str("url")
-                if (!url.contains(".m3u8", ignoreCase = true)) continue
-                val channelId = obj.str("channel")
-                val channelObj = channelMap[channelId]
-                val country = channelObj?.str("country").orEmpty()
-                val categories = channelObj?.get("categories") as? JsonArray
-                val rawCategory = categories?.firstOrNull()?.let { (it as? JsonPrimitive)?.contentOrNull }.orEmpty()
-                val name = channelObj?.str("name").orEmpty().ifBlank { obj.str("title").ifBlank { "Live channel" } }
-                val category = mapCategory(rawCategory, name)
-                val language = mapLanguage(country, category, name)
-                if (!isAllowed(country, category)) continue
-                result += LiveChannel(
-                    id = channelId.ifBlank { url },
-                    name = name,
-                    url = url,
-                    category = category,
-                    language = language,
-                    logo = channelObj?.str("logo").orEmpty(),
-                    referer = obj.str("referrer"),
-                    userAgent = obj.str("user_agent"),
-                )
-                if (result.size >= 400) break
-            }
-            result
-        }.getOrDefault(emptyList())
-    }
-
-    private suspend fun fetchM3u(url: String): List<LiveChannel> = withContext(Dispatchers.IO) {
-        runCatching {
-            val text = fetchText(url) ?: return@runCatching emptyList()
-            val lines = text.lines()
-            val result = mutableListOf<LiveChannel>()
-            var currentInf: String? = null
-            for (line in lines) {
-                val trimmed = line.trim()
-                if (trimmed.startsWith("#EXTINF")) {
-                    currentInf = trimmed
-                    continue
-                }
-                if (trimmed.isBlank() || trimmed.startsWith("#")) continue
-                if (!trimmed.startsWith("http")) continue
-                val info = currentInf.orEmpty()
-                val name = Regex("tvg-name=\"([^\"]*)\"").find(info)?.groupValues?.get(1)
-                    ?: info.substringAfter(",").trim().ifBlank { "Live channel" }
-                val logo = Regex("tvg-logo=\"([^\"]*)\"").find(info)?.groupValues?.get(1).orEmpty()
-                val group = Regex("group-title=\"([^\"]*)\"").find(info)?.groupValues?.get(1).orEmpty()
-                val referrer = Regex("http-referrer=\"([^\"]*)\"").find(info)?.groupValues?.get(1).orEmpty()
-                val userAgent = Regex("http-user-agent=\"([^\"]*)\"").find(info)?.groupValues?.get(1).orEmpty()
-                val category = mapCategory(group, name)
-                val language = mapLanguage("", category, name)
-                result += LiveChannel(
-                    id = trimmed,
-                    name = name,
-                    url = trimmed,
-                    category = category,
-                    language = language,
-                    logo = logo,
-                    referer = referrer,
-                    userAgent = userAgent,
-                )
-                currentInf = null
-            }
-            result
-        }.getOrDefault(emptyList())
-    }
-
+    /**
+     * Populate channels only from the TBCPL / w2w.lol Live TV & Sports site pool.
+     * Direct .m3u8 links play in Media3. Channel / watch pages are rendered in the
+     * ad-blocked WebView player or resolved through the stream sniffer.
+     */
     private suspend fun fetchTbcplSources(): List<LiveChannel> = withContext(Dispatchers.IO) {
-        SecurityVault.liveTvSources().map { host ->
-            LiveChannel(
-                id = host,
-                name = host,
-                url = "https://$host",
-                category = "Sports",
-                language = "Sports",
-                logo = "",
-                referer = "",
-                userAgent = "",
-            )
+        val hosts = SecurityVault.liveTvSources()
+        val result = Collections.synchronizedList(mutableListOf<LiveChannel>())
+        coroutineScope {
+            hosts.map { host ->
+                async(Dispatchers.IO) {
+                    val found = mutableListOf<LiveChannel>()
+                    val html = fetchHtml("https://$host/")
+                    if (!html.isNullOrBlank()) {
+                        val m3u8Regex = Regex("""https?://[^\s"'<>]+\.m3u8(\?[^\s"'<>]*)?""", RegexOption.IGNORE_CASE)
+                        m3u8Regex.findAll(html).forEach { match ->
+                            val streamUrl = match.value
+                            found += LiveChannel(
+                                id = streamUrl,
+                                name = channelName(host, streamUrl),
+                                url = streamUrl,
+                                category = mapCategory(host, streamUrl),
+                                language = languageFor(host),
+                                referer = "https://$host/",
+                            )
+                        }
+                        val anchorRegex = Regex(
+                            """<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a>""",
+                            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+                        )
+                        val seen = mutableSetOf<String>()
+                        for (match in anchorRegex.findAll(html)) {
+                            val raw = match.groupValues[1].trim()
+                            val text = cleanText(match.groupValues[2])
+                            if (raw.isBlank() || raw.startsWith("#") || raw.startsWith("javascript", true)) continue
+                            val abs = when {
+                                raw.startsWith("http://", true) || raw.startsWith("https://", true) -> raw
+                                raw.startsWith("//") -> "https:$raw"
+                                raw.startsWith("/") -> "https://$host$raw"
+                                else -> continue
+                            }
+                            val lower = (abs + " " + text).lowercase(Locale.ROOT)
+                            val looksLive = lower.contains("live") || lower.contains("stream") ||
+                                lower.contains("watch") || lower.contains("channel") || lower.contains("match") ||
+                                lower.contains("sport") || lower.contains("tv") || lower.contains("/c/") ||
+                                lower.contains("cricket") || lower.contains("football")
+                            if (!looksLive) continue
+                            if (lower.contains("login") || lower.contains("register") || lower.contains("privacy") ||
+                                lower.contains("contact") || lower.contains("dmca") || lower.contains("about")
+                            ) continue
+                            if (!seen.add(abs)) continue
+                            found += LiveChannel(
+                                id = abs,
+                                name = text.ifBlank { channelName(host, abs) },
+                                url = abs,
+                                category = mapCategory(host + " " + text, abs),
+                                language = languageFor(host),
+                                referer = "https://$host/",
+                            )
+                            if (found.size >= 40) break
+                        }
+                    }
+                    if (found.isEmpty()) {
+                        found += LiveChannel(
+                            id = host,
+                            name = channelName(host, host),
+                            url = "https://$host/",
+                            category = mapCategory(host, host),
+                            language = languageFor(host),
+                            referer = "https://$host/",
+                        )
+                    }
+                    result.addAll(found)
+                }
+            }.awaitAll()
         }
+        result.toList()
     }
 
-    private fun isAllowed(country: String, category: String): Boolean {
-        if (country !in setOf("IN", "US", "GB", "AE") && category !in setOf("Live Cricket", "Sports")) return false
-        return category in setOf("All", "Live Cricket", "Sports", "News", "Movies", "Music", "Entertainment")
+    private fun channelName(host: String, url: String): String {
+        val raw = host.ifBlank { url }
+        val base = raw.removePrefix("www.").substringBefore('.')
+        return base.replace('-', ' ').replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
     }
+
+    private fun cleanText(raw: String): String =
+        raw.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim().take(80)
 
     private fun mapCategory(raw: String, name: String): String {
-        val lower = (raw + " " + name).lowercase()
+        val lower = (raw + " " + name).lowercase(Locale.ROOT)
         return when {
             lower.contains("cricket") -> "Live Cricket"
-            lower.contains("sport") || lower.contains("football") -> "Sports"
+            lower.contains("sport") || lower.contains("football") || lower.contains("soccer") ||
+                lower.contains("streameast") || lower.contains("sportsurge") || lower.contains("sportsbite") ||
+                lower.contains("ppv") || lower.contains("goalzen") || lower.contains("fifstream") ||
+                lower.contains("sportplus") || lower.contains("streamed") || lower.contains("dlstreams") ||
+                lower.contains("streamking") || lower.contains("famelack") || lower.contains("ntv") ||
+                lower.contains("stmify") || lower.contains("streamingunity") -> "Sports"
             lower.contains("news") -> "News"
-            lower.contains("movie") -> "Movies"
+            lower.contains("movie") || lower.contains("cinema") || lower.contains("film") -> "Movies"
             lower.contains("music") -> "Music"
-            lower.contains("entertainment") || lower.contains("general") -> "Entertainment"
             else -> "Entertainment"
         }
     }
 
-    private fun mapLanguage(country: String, category: String, name: String): String {
-        val lower = name.lowercase()
+    private fun languageFor(host: String): String {
+        val lower = host.lowercase(Locale.ROOT)
         return when {
-            category == "Live Cricket" || category == "Sports" -> "Sports"
-            lower.contains("tamil") -> "Tamil"
-            lower.contains("telugu") -> "Telugu"
-            lower.contains("hindi") || lower.contains("bollywood") -> "Hindi"
-            country == "IN" -> "Hindi"
-            country == "US" -> "English"
-            country == "GB" -> "English"
-            country == "AE" -> "Regional"
-            else -> "Regional"
+            lower.contains("tarang") -> "Telugu"
+            lower.contains("thetvapp") || lower.contains("freetvgarden") || lower.contains("streameast") ||
+                lower.contains("sportsurge") -> "English"
+            lower.contains("publiciptv") || lower.contains("ondemand") -> "English"
+            else -> "Sports"
         }
     }
 
     private fun applyFilters() {
         val state = _uiState.value
         val filtered = state.channels.filter { channel ->
-            val categoryOk = state.selectedCategory == "All" || channel.category == state.selectedCategory
+            val categoryOk = state.selectedCategory == "All" ||
+                state.selectedCategory == "History" ||
+                state.selectedCategory == "Favorite" ||
+                channel.category == state.selectedCategory
             val languageOk = state.selectedLanguage == "All" || channel.language == state.selectedLanguage
             val queryOk = state.query.isBlank() || channel.name.contains(state.query, ignoreCase = true)
             categoryOk && languageOk && queryOk
@@ -238,10 +217,15 @@ class LiveTvViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { it.copy(filtered = filtered) }
     }
 
-    private suspend fun fetchText(url: String): String? {
-        return withContext(Dispatchers.IO) {
+    private suspend fun fetchHtml(url: String): String? = withContext(Dispatchers.IO) {
+        withTimeoutOrNull(10000L) {
             runCatching {
-                val request = Request.Builder().url(url).header("Accept", "*/*").header("User-Agent", "Mozilla/5.0").get().build()
+                val request = Request.Builder()
+                    .url(url)
+                    .header("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+                    .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+                    .get()
+                    .build()
                 NetworkClient.shared.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) null else response.body?.string()
                 }
@@ -249,6 +233,3 @@ class LiveTvViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 }
-
-private fun JsonObject.str(key: String): String =
-    (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()

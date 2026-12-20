@@ -5,12 +5,14 @@ import android.app.Application
 import com.streamcore.app.data.AppDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import com.streamcore.app.data.DownloadTracker
 import com.streamcore.app.data.SettingsDataStore
 import com.streamcore.app.engine.AddonRuntime
 import com.streamcore.app.engine.AuthManager
 import com.streamcore.app.engine.RepositoryManager
+import com.streamcore.app.engine.StreamEngine
 
 class StreamCoreApp : Application() {
     var currentActivity: Activity? = null
@@ -49,5 +51,9 @@ class StreamCoreApp : Application() {
         settingsDataStore = SettingsDataStore(this)
         authManager = AuthManager(this)
         downloadTracker = DownloadTracker(this)
+        // Fetch tbcpl.lol and w2w.lol in the background and merge newly found domains.
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            runCatching { StreamEngine(this@StreamCoreApp).refreshSources() }
+        }
     }
 }

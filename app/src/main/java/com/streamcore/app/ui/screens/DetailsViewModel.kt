@@ -306,42 +306,6 @@ class DetailsViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private suspend fun resolveCanonicalEpisodeData(episodeData: String, title: String): String? {
-        if (title.isBlank()) return null
-        val prefix = episodeData.substringBefore(':').lowercase()
-        val idPart = episodeData.substringAfter(':')
-        if (idPart.startsWith("tt")) return null
-        val stremioType = if (prefix == "movie") "movie" else "series"
-        val encoded = java.net.URLEncoder.encode(title, Charsets.UTF_8.name()).replace("+", "%20")
-        val url = "https://v3-cinemeta.strem.io/catalog/$stremioType/top/search=$encoded.json"
-        val text = runCatching {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                val request = okhttp3.Request.Builder()
-                    .url(url)
-                    .header("Accept", "application/json")
-                    .header("User-Agent", "Mozilla/5.0")
-                    .get().build()
-                com.streamcore.app.engine.NetworkClient.shared.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) null else response.body?.string()
-                }
-            }
-        }.getOrNull() ?: return null
-        val root = runCatching {
-            kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject
-        }.getOrNull() ?: return null
-        val metas = (root["metas"] as? kotlinx.serialization.json.JsonArray) ?: return null
-        val imdbId = metas.mapNotNull { (it as? kotlinx.serialization.json.JsonObject)?.get("id")?.let { v -> (v as? kotlinx.serialization.json.JsonPrimitive)?.content } }
-            .firstOrNull { it.startsWith("tt") } ?: return null
-        // Preserve season/episode suffix when present.
-        val suffix = idPart.split(':').drop(1).joinToString(":").let { if (it.isBlank()) "" else ":$it" }
-        // For kitsu ids like kitsu:11, drop the original id only.
-        val cleanSuffix = if (idPart.contains(':')) {
-            val parts = idPart.split(':')
-            if (parts.size >= 3) ":" + parts.takeLast(2).joinToString(":") else ""
-        } else ""
-        return "$stremioType:$imdbId$cleanSuffix"
-    }
-
     private fun episodeKey(episode: EpisodeItem): String =
         "${episode.season ?: 0}:${episode.episode ?: 0}:${episode.id}:${episode.data}"
 }

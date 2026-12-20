@@ -12,6 +12,7 @@ import com.streamcore.app.data.toAddonManifest
 import com.streamcore.app.engine.ContentUnifier
 import com.streamcore.app.engine.EpisodeItem
 import com.streamcore.app.engine.MediaDetails
+import com.streamcore.app.engine.StreamEngine
 import com.streamcore.app.engine.StreamLink
 import com.streamcore.app.engine.SubtitleTrack
 import com.streamcore.app.ui.components.episodeLabel
@@ -105,6 +106,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     private val app = application as StreamCoreApp
     private val addonDao = app.database.installedAddonDao()
     private val historyDao = app.database.watchHistoryDao()
+    private val streamEngine = StreamEngine(application)
 
     private val _uiState = MutableStateFlow(PlayerUiState())
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
@@ -330,18 +332,23 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
     ) {
         val addon = addonDao.getById(addonId)
         if (gen != generation.get()) return
-        if (addon == null) {
+        val nativeFlow = addon == null && (addonId.isBlank() || addonId == "streamcore")
+        if (addon == null && !nativeFlow) {
             fail(gen, "This add-on is not installed. Enable or install it in Extensions.")
             return
         }
 
         var details: MediaDetails? = null
         if (mediaUrl.isNotBlank()) {
-            val detailsResult = app.addonRuntime.load(
-                addon = addon.toAddonManifest(),
-                url = mediaUrl,
-                cachedScript = addon.cachedScript.ifBlank { null },
-            )
+            val detailsResult = if (nativeFlow) {
+                streamEngine.load(mediaUrl)
+            } else {
+                app.addonRuntime.load(
+                    addon = addon!!.toAddonManifest(),
+                    url = mediaUrl,
+                    cachedScript = addon.cachedScript.ifBlank { null },
+                )
+            }
             if (gen != generation.get()) return
             details = detailsResult.getOrNull()
         }
@@ -373,7 +380,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        val showTitle = details?.title.orEmpty().ifBlank { addon.name }.ifBlank { passedTitle }
+        val showTitle = details?.title.orEmpty().ifBlank { addon?.name.orEmpty() }.ifBlank { passedTitle }
         val currentItem = episodes.getOrNull(currentIndex)
         val resolvedTitle = if (currentItem != null) {
             episodeTitle(showTitle, currentItem)
@@ -386,6 +393,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         resolveAndStart(
             gen = gen,
             addon = addon,
+            addonId = addonId.ifBlank { "streamcore" },
             mediaUrl = mediaUrl,
             episodeData = episodeData,
             season = currentSeason,
@@ -400,7 +408,8 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
     private suspend fun resolveAndStart(
         gen: Long,
-        addon: InstalledAddonEntity,
+        addon: InstalledAddonEntity?,
+        addonId: String,
         mediaUrl: String,
         episodeData: String,
         season: Int,
@@ -416,35 +425,41 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
 
-        val handoffKey = playerHandoffKey(addon.id, mediaUrl, episodeData)
+        val handoffKey = playerHandoffKey(addonId, mediaUrl, episodeData)
         val allLinks = PlayerLinkHandoff.take(handoffKey) ?: run {
-            val linksResult = app.addonRuntime.loadLinks(
-                addon = addon.toAddonManifest(),
-                episodeData = episodeData,
-                cachedScript = addon.cachedScript.ifBlank { null },
-            )
-            if (gen != generation.get()) return
-            linksResult.getOrElse { error ->
-                fail(
-                    gen,
-                    ContentUnifier.maskErrorMessage(
-                        error.message,
-                        "Could not load this title right now. Please try again.",
-                    ),
+            if (addon != null) {
+                val linksResult = app.addonRuntime.loadLinks(
+                    addon = addon.toAddonManifest(),
+                    episodeData = episodeData,
+                    cachedScript = addon.cachedScript.ifBlank { null },
                 )
-                return
+                if (gen != generation.get()) return
+                linksResult.getOrElse { error ->
+                    fail(
+                        gen,
+                        ContentUnifier.maskErrorMessage(
+                            error.message,
+                            "Could not load this title right now. Please try again.",
+                        ),
+                    )
+                    return
+                }
+            } else {
+                val nativeLinks = streamEngine.loadLinks(episodeData, showTitle.ifBlank { title })
+                if (gen != generation.get()) return
+                nativeLinks
             }
         }
         if (gen != generation.get()) return
 
         val links = allLinks.filter { it.url.isNotBlank() }
         if (links.isEmpty()) {
-            fail(gen, "No stream links were found for this episode.")
+            fail(gen, "No working stream available for this title right now.")
             return
         }
 
         val saved = if (mediaUrl.isNotBlank()) {
-            historyDao.get(mediaUrl, addon.id, season, episode)
+            historyDao.get(mediaUrl, addonId, season, episode)
         } else {
             null
         }
@@ -461,7 +476,7 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
 
         _uiState.update { state ->
             state.copy(
-                addonId = addon.id,
+                addonId = addonId,
                 mediaUrl = mediaUrl,
                 episodeData = episodeData,
                 title = title,
@@ -521,13 +536,15 @@ class PlayerViewModel(application: Application) : AndroidViewModel(application) 
         loadJob = viewModelScope.launch {
             val addon = addonDao.getById(current.addonId)
             if (gen != generation.get()) return@launch
-            if (addon == null) {
+            val nativeFlow = addon == null && (current.addonId.isBlank() || current.addonId == "streamcore")
+            if (addon == null && !nativeFlow) {
                 fail(gen, "This add-on is not installed. Enable or install it in Extensions.")
                 return@launch
             }
             resolveAndStart(
                 gen = gen,
                 addon = addon,
+                addonId = current.addonId.ifBlank { "streamcore" },
                 mediaUrl = current.mediaUrl,
                 episodeData = data,
                 season = targetSeason,

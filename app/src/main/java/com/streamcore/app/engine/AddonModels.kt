@@ -172,6 +172,12 @@ data class MediaItem(
     val year: Int? = null,
     val rating: Double? = null,
     val addonId: String = "",
+    val language: String = "",
+    val region: String = "",
+    val genre: String = "",
+    val platform: String = "",
+    val site: String = "",
+    val serverUrls: List<String> = emptyList(),
 )
 
 @Serializable
@@ -184,6 +190,9 @@ data class MediaDetails(
     val rating: Double? = null,
     val type: TvType = TvType.Movie,
     val episodes: List<EpisodeItem> = emptyList(),
+    val language: String = "",
+    val region: String = "",
+    val serverUrls: List<String> = emptyList(),
 )
 
 @Serializable
@@ -209,6 +218,9 @@ data class StreamLink(
     @SerialName("isDash")
     val isDash: Boolean = false,
     val subtitles: List<SubtitleTrack> = emptyList(),
+    /** True when this link is a full watch page rendered in an ad-blocked WebView. */
+    val isWebPage: Boolean = false,
+    val site: String = "",
 )
 
 @Serializable

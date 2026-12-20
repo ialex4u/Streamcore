@@ -1,6 +1,5 @@
 package com.streamcore.app.engine
 
-import android.app.Activity
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -16,17 +15,24 @@ import com.streamcore.app.StreamCoreApp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.util.LinkedHashMap
 import java.util.LinkedHashSet
 import kotlin.coroutines.resume
 
+/**
+ * Window-attached 1dp WebView stream sniffer.
+ * It loads a TBCPL / w2w.lol watch page, auto-clicks play / server buttons and
+ * intercepts .m3u8 / .mp4 / .mpd requests (network + fetch / XHR hooks) for up to
+ * 7 seconds. Ad and tracker requests are blocked.
+ */
 class StreamExtractor(private val context: Context) {
     suspend fun extractStreams(pageUrl: String): List<StreamLink> = withContext(Dispatchers.Main) {
         suspendCancellableCoroutine { continuation ->
             val captured = LinkedHashSet<String>()
             val capturedHeaders = LinkedHashMap<String, Map<String, String>>()
             val referer = pageUrl
-            val userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+            val userAgent = USER_AGENT
 
             val activity = (context.applicationContext as? StreamCoreApp)?.currentActivity
             val root = activity?.findViewById<ViewGroup>(android.R.id.content)
@@ -62,7 +68,7 @@ class StreamExtractor(private val context: Context) {
                 fun onStreamFound(url: String, ref: String) {
                     if (url.isBlank()) return
                     if (!isStreamUrl(url)) return
-                    if (isAdOrTracker(url)) return
+                    if (isBlockedAdUrl(url)) return
                     captured.add(url)
                     capturedHeaders[url] = mapOf("User-Agent" to userAgent, "Referer" to ref.ifBlank { referer })
                 }
@@ -72,7 +78,12 @@ class StreamExtractor(private val context: Context) {
             webView.webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                     val url = request?.url?.toString().orEmpty()
-                    if (url.isNotBlank() && isStreamUrl(url) && !isAdOrTracker(url)) {
+                    if (url.isBlank()) return null
+                    // Aggressive ad / tracker / redirect blocking.
+                    if (isBlockedAdUrl(url)) {
+                        return blockedResponse()
+                    }
+                    if (isStreamUrl(url)) {
                         val reqHeaders = request?.requestHeaders ?: emptyMap()
                         val ua = reqHeaders["User-Agent"] ?: reqHeaders["user-agent"] ?: userAgent
                         val ref = reqHeaders["Referer"] ?: reqHeaders["referer"] ?: referer
@@ -89,6 +100,7 @@ class StreamExtractor(private val context: Context) {
                             """
                             (function(){
                               try {
+                                window.open = function(){ return null; };
                                 var origFetch = window.fetch;
                                 window.fetch = function(input, init){
                                   try {
@@ -110,7 +122,7 @@ class StreamExtractor(private val context: Context) {
                                 };
                               } catch(e){}
                               try {
-                                var nodes = document.querySelectorAll('button, .play, [class*="play"], video, iframe');
+                                var nodes = document.querySelectorAll('button, .play, [class*="play"], video, iframe, [class*="server"], [class*="Server"]');
                                 nodes.forEach(function(n){ try { n.click(); } catch(e){} });
                                 var iframes = document.querySelectorAll('iframe');
                                 iframes.forEach(function(f){
@@ -131,18 +143,18 @@ class StreamExtractor(private val context: Context) {
                                 view?.evaluateJavascript(
                                     """
                                     try {
-                                        var nodes = document.querySelectorAll('button, .play, [class*="play"], video, iframe');
+                                        var nodes = document.querySelectorAll('button, .play, [class*="play"], video, iframe, [class*="server"], [class*="Server"]');
                                         nodes.forEach(function(n){ try { n.click(); } catch(e){} });
                                     } catch(e){}
                                     """.trimIndent(),
                                     null,
                                 )
                             }
-                            handler.postDelayed(this, 1500L)
+                            handler.postDelayed(this, 1200L)
                         }
                     }
                     clickRunnable = runnable
-                    handler.postDelayed(runnable, 1500L)
+                    handler.postDelayed(runnable, 1200L)
                 }
             }
 
@@ -176,30 +188,49 @@ class StreamExtractor(private val context: Context) {
                 runCatching { webView.destroy() }
                 if (continuation.isActive) continuation.resume(links)
             }
-            handler.postDelayed(timeoutRunnable, 14000L)
+            handler.postDelayed(timeoutRunnable, TIMEOUT_MS)
         }
     }
 
-    private fun isStreamUrl(url: String): Boolean {
-        val lower = url.lowercase()
-        if (lower.contains(".ts") || lower.contains(".vtt")) return false
-        if (lower.contains("preview") || lower.contains("thumb") || lower.contains(".jpg") || lower.contains(".png") || lower.contains(".css") || lower.contains(".js")) return false
-        return lower.contains(".m3u8") || lower.contains(".mpd") || lower.contains(".mp4") ||
-            lower.contains("/manifest") || lower.contains("/playlist") || lower.contains("master.txt") ||
-            lower.contains("m3u8=") || lower.contains("m3u8?")
-    }
+    companion object {
+        const val TIMEOUT_MS = 7000L
 
-    private fun isAdOrTracker(url: String): Boolean {
-        val lower = url.lowercase()
-        val blockedDomains = listOf(
-            "doubleclick", "googlesyndication", "googleads", "facebook", "analytics",
-            "tracker", "adnxs", "adservice", "adsystem", "advertising", "scorecardresearch",
-            "quantserve", "outbrain", "taboola", "popads", "propellerads",
-        )
-        if (blockedDomains.any { lower.contains(it) }) return true
-        if (lower.contains("preview") || lower.contains("thumb") || lower.contains("poster") ||
-            lower.contains("sample") || lower.contains("sprite") || lower.contains("segment")
-        ) return true
-        return false
+        const val USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+
+        fun blockedResponse(): WebResourceResponse =
+            WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+
+        fun isStreamUrl(url: String): Boolean {
+            val lower = url.lowercase()
+            if (lower.contains(".ts") || lower.contains(".vtt")) return false
+            if (lower.contains("preview") || lower.contains("thumb") || lower.contains(".jpg") ||
+                lower.contains(".png") || lower.contains(".css") || lower.contains(".js")
+            ) return false
+            return lower.contains(".m3u8") || lower.contains(".mpd") || lower.contains(".mp4") ||
+                lower.contains("/manifest") || lower.contains("/playlist") || lower.contains("master.txt") ||
+                lower.contains("m3u8=") || lower.contains("m3u8?")
+        }
+
+        /** True for ad, tracker, popup and redirect domains that must be blocked. */
+        fun isBlockedAdUrl(url: String): Boolean {
+            val lower = url.lowercase()
+            val blockedDomains = listOf(
+                "doubleclick", "googlesyndication", "googleads", "googletagmanager", "google-analytics",
+                "facebook.com", "fbcdn", "analytics", "tracker", "adnxs", "adservice", "adsystem",
+                "advertising", "scorecardresearch", "quantserve", "outbrain", "taboola", "popads",
+                "propellerads", "popcash", "adsterra", "hilltopads", "juicyads", "exoclick", "clickadu",
+                "onclickads", "mgid.com", "revcontent", "bidvertiser", "zeropark", "trafficjunky",
+                "pushnotifications", "onesignal", "cloudflareinsights", "histats", "statcounter",
+                "yandex", "adfox", "criteo", "taboola", "adroll", "sharethrough", "teads",
+                "redirect", "redir.", "go.php", "out.php", "click.php", "/ads/", "/ad/",
+                "popunder", "popup", "interstitial", "downloadnow", "installapp", "smartlink",
+            )
+            if (blockedDomains.any { lower.contains(it) }) return true
+            if (lower.contains("preview") || lower.contains("thumb") || lower.contains("poster") ||
+                lower.contains("sample") || lower.contains("sprite")
+            ) return false
+            return false
+        }
     }
 }

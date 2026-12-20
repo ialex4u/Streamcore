@@ -64,6 +64,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.streamcore.app.engine.StreamExtractor
 import com.streamcore.app.engine.StreamLink
+import com.streamcore.app.ui.player.AdBlockedWebView
 import com.streamcore.app.ui.theme.CyanHighlight
 import com.streamcore.app.ui.theme.GlassSurface
 import com.streamcore.app.ui.theme.GlassSurfaceElevated
@@ -136,6 +137,7 @@ fun LiveTvScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     var muted by remember { mutableStateOf(false) }
     var fullscreen by remember { mutableStateOf(false) }
+    var liveWebUrl by remember { mutableStateOf<String?>(null) }
     val favorites = remember { mutableSetOf<String>() }
     val history = remember { mutableSetOf<String>() }
     val scope = rememberCoroutineScope()
@@ -175,6 +177,7 @@ fun LiveTvScreen(
 
     LaunchedEffect(state.selectedChannel?.url) {
         val ch = state.selectedChannel ?: return@LaunchedEffect
+        liveWebUrl = null
         if (ch.url.contains(".m3u8", ignoreCase = true) || ch.url.contains(".mp4", ignoreCase = true)) {
             channelHolder.channel = ch
             val mediaItem = MediaItem.Builder()
@@ -187,11 +190,17 @@ fun LiveTvScreen(
             exoPlayer.playWhenReady = true
             history += ch.url
         } else {
-            // Resolve TBCPL site via StreamExtractor
+            // TBCPL / w2w.lol live page: render it in the ad-blocked player right away,
+            // and also try to sniff a direct .m3u8 for Media3.
+            runCatching { exoPlayer.pause() }
+            liveWebUrl = ch.url
+            history += ch.url
             scope.launch {
                 val links = StreamExtractor(context).extractStreams(ch.url)
-                val first = links.firstOrNull()
+                val first = links.firstOrNull { it.url.contains(".m3u8", ignoreCase = true) || it.url.contains(".mp4", ignoreCase = true) }
+                    ?: links.firstOrNull()
                 if (first != null) {
+                    liveWebUrl = null
                     channelHolder.channel = ch
                     val mediaItem = MediaItem.Builder()
                         .setUri(first.url.toUri())
@@ -223,7 +232,12 @@ fun LiveTvScreen(
 
     if (fullscreen) {
         Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-            TvPlayer(modifier = Modifier.fillMaxSize(), exoPlayer = exoPlayer)
+            val webUrl = liveWebUrl
+            if (webUrl != null) {
+                AdBlockedWebView(url = webUrl, modifier = Modifier.fillMaxSize())
+            } else {
+                TvPlayer(modifier = Modifier.fillMaxSize(), exoPlayer = exoPlayer)
+            }
             Row(modifier = Modifier.align(Alignment.TopEnd).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 IconButton(onClick = { muted = !muted }) {
                     Icon(imageVector = if (muted) Icons.Default.VolumeOff else Icons.Default.VolumeUp, contentDescription = "Mute", tint = Color.White)
@@ -258,7 +272,12 @@ fun LiveTvScreen(
         Spacer(modifier = Modifier.height(8.dp))
 
         Box(modifier = Modifier.fillMaxWidth().height(180.dp).background(GlassSurfaceElevated, RoundedCornerShape(16.dp))) {
-            TvPlayer(modifier = Modifier.fillMaxSize(), exoPlayer = exoPlayer)
+            val webUrl = liveWebUrl
+            if (webUrl != null) {
+                AdBlockedWebView(url = webUrl, modifier = Modifier.fillMaxSize())
+            } else {
+                TvPlayer(modifier = Modifier.fillMaxSize(), exoPlayer = exoPlayer)
+            }
             Text(text = "GO LIVE", color = Color(0xFF101117), fontWeight = FontWeight.Bold,
                 modifier = Modifier.align(Alignment.TopStart).padding(8.dp).background(PrimaryAccent, RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 4.dp))
             Row(modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
