@@ -7,6 +7,7 @@ import com.streamcore.app.StreamCoreApp
 import com.streamcore.app.data.InstalledAddonEntity
 import com.streamcore.app.engine.ContentCategory
 import com.streamcore.app.engine.ContentUnifier
+import com.streamcore.app.engine.FuzzyMatcher
 import com.streamcore.app.engine.MediaItem
 import com.streamcore.app.engine.StreamCatalogCache
 import com.streamcore.app.engine.StreamEngine
@@ -274,13 +275,13 @@ class SearchViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
 
-        // Query text: filter instantly while typing, before fresh results arrive.
+        // Query text: filter instantly while typing, with spelling-tolerant fuzzy matching
+        // so "mathrubhumi" keeps "Maatrubhumi" and "tiitans" keeps "Titans".
         val q = query.trim().lowercase(Locale.ROOT)
         if (q.isNotEmpty()) {
-            val tokens = q.split(Regex("\\s+")).filter { it.isNotBlank() }
             result = result.filter { item ->
-                val hay = (item.title + " " + item.tags + " " + item.genre).lowercase(Locale.ROOT)
-                hay.contains(q) || tokens.all { hay.contains(it) }
+                val hay = item.title + " " + item.tags + " " + item.genre
+                FuzzyMatcher.matches(q, item.title) || FuzzyMatcher.matches(q, hay)
             }
         }
         return result

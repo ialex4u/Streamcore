@@ -25,8 +25,9 @@ import kotlin.coroutines.resume
  *
  * It loads a TBCPL / w2w.lol watch page or a direct player route, clicks play buttons
  * every second, follows nested video iframes (never ad iframes) and intercepts
- * .m3u8 / .mpd / .mp4 / manifest / playlist requests through both
- * shouldInterceptRequest and injected fetch / XHR hooks for up to 15 seconds.
+ * .m3u8 / .mpd / .mp4 / manifest / playlist requests through shouldInterceptRequest,
+ * injected fetch / XHR hooks, Performance Resource Timing entries and live <video> /
+ * <source> nodes (also inside accessible same-origin iframes) for up to 14 seconds.
  * Nothing is ever shown on screen. The first captured stream is reported right away
  * through [onStream], and every captured stream is returned at the end.
  */
@@ -101,58 +102,80 @@ class StreamExtractor(private val context: Context) {
 
             fun snifferJs(): String = """
                 (function(){
+                  var found = function(u, ref){
+                    try {
+                      if (!u) return;
+                      var abs = new URL(String(u), location.href).href;
+                      var low = abs.toLowerCase();
+                      if (low.indexOf('.m3u8')>-1 || low.indexOf('.mpd')>-1 || low.indexOf('.mp4')>-1 ||
+                          low.indexOf('/manifest')>-1 || low.indexOf('/playlist')>-1 || low.indexOf('m3u8=')>-1 ||
+                          low.indexOf('m3u8?')>-1 || low.indexOf('master.txt')>-1) {
+                        if (window.AndroidSniffer) window.AndroidSniffer.onStreamFound(abs, ref || location.href);
+                      }
+                    } catch(e){}
+                  };
                   try {
                     window.open = function(){ return null; };
                     if (!window.__scSnifferInstalled) {
                       window.__scSnifferInstalled = true;
-                      var check = function(u){
-                        try {
-                          if (!u) return;
-                          var abs = new URL(String(u), location.href).href;
-                          var low = abs.toLowerCase();
-                          if (low.indexOf('.m3u8')>-1 || low.indexOf('.mpd')>-1 || low.indexOf('.mp4')>-1 ||
-                              low.indexOf('/manifest')>-1 || low.indexOf('/playlist')>-1 || low.indexOf('m3u8=')>-1 ||
-                              low.indexOf('m3u8?')>-1 || low.indexOf('master.txt')>-1) {
-                            if (window.AndroidSniffer) window.AndroidSniffer.onStreamFound(abs, location.href);
-                          }
-                        } catch(e){}
-                      };
                       var origFetch = window.fetch;
                       if (origFetch) {
                         window.fetch = function(input, init){
                           try {
                             var u = (typeof input === 'string') ? input : (input && input.url);
-                            check(u);
+                            found(u, location.href);
                           } catch(e){}
                           return origFetch.apply(this, arguments);
                         };
                       }
                       var origOpen = XMLHttpRequest.prototype.open;
                       XMLHttpRequest.prototype.open = function(method, url){
-                        try { check(url); } catch(e){}
+                        try { found(url, location.href); } catch(e){}
                         return origOpen.apply(this, arguments);
                       };
                     }
                   } catch(e){}
-                  try {
-                    var mediaNodes = document.querySelectorAll('video[src], video source[src], audio[src]');
-                    mediaNodes.forEach(function(n){
-                      try { var s = n.getAttribute('src') || n.src; if (s) check(s); } catch(e){}
-                    });
-                  } catch(e){}
-                  try {
-                    var frames = document.querySelectorAll('iframe');
-                    frames.forEach(function(f){
-                      try {
-                        var src = f.getAttribute('src') || f.src;
-                        if (src) {
-                          var abs = new URL(src, location.href).href;
-                          if (window.AndroidSniffer) window.AndroidSniffer.onFrameUrl(abs);
-                          try { if (!f.src) f.src = abs; } catch(e){}
+                  var scanDoc = function(doc, win, ref, depth){
+                    try {
+                      if (win && win.performance && win.performance.getEntriesByType) {
+                        var entries = win.performance.getEntriesByType('resource');
+                        for (var i = 0; i < entries.length; i++) {
+                          try { found(entries[i].name, ref); } catch(e){}
                         }
-                      } catch(e){}
-                    });
-                  } catch(e){}
+                      }
+                    } catch(e){}
+                    try {
+                      var mediaNodes = doc.querySelectorAll('video, video source, source, audio');
+                      for (var j = 0; j < mediaNodes.length; j++) {
+                        try {
+                          var n = mediaNodes[j];
+                          var s = n.getAttribute('src') || n.getAttribute('data-src') || n.currentSrc || n.src;
+                          if (s) found(s, ref);
+                        } catch(e){}
+                      }
+                    } catch(e){}
+                    try {
+                      var frames = doc.querySelectorAll('iframe');
+                      for (var k = 0; k < frames.length; k++) {
+                        try {
+                          var f = frames[k];
+                          var src = f.getAttribute('src') || f.getAttribute('data-src') || f.src;
+                          if (src) {
+                            var abs = new URL(src, location.href).href;
+                            if (window.AndroidSniffer) window.AndroidSniffer.onFrameUrl(abs);
+                          }
+                          if (depth < 2) {
+                            var childWin = null;
+                            var childDoc = null;
+                            try { childWin = f.contentWindow; childDoc = f.contentDocument; } catch(e){}
+                            if (!childDoc && childWin) { try { childDoc = childWin.document; } catch(e){} }
+                            if (childDoc) scanDoc(childDoc, childWin, f.src || location.href, depth + 1);
+                          }
+                        } catch(e){}
+                      }
+                    } catch(e){}
+                  };
+                  scanDoc(document, window, location.href, 0);
                   try {
                     var nodes = document.querySelectorAll('video, .play, [class*="play"], [id*="play"], .jw-icon-display, .plyr__control--overlaid, button, [class*="server"], [class*="Server"]');
                     nodes.forEach(function(n){ try { n.click(); } catch(e){} });
@@ -267,7 +290,8 @@ class StreamExtractor(private val context: Context) {
                             }
                         }
                         clickRunnables.add(runnable)
-                        handler.postDelayed(runnable, 1000L)
+                        // Re-scan Performance Resource Timing and <video>/<source> every 1.5s.
+                        handler.postDelayed(runnable, 1500L)
                     }
                 }
                 val loadReferer = pageReferer.ifBlank { targetUrl }
@@ -291,7 +315,7 @@ class StreamExtractor(private val context: Context) {
     }
 
     companion object {
-        const val TIMEOUT_MS = 12000L
+        const val TIMEOUT_MS = 14000L
 
         const val USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"

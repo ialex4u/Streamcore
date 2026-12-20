@@ -104,13 +104,17 @@ class StreamEngine(private val context: Context) {
         val india = all.filter { it.type != TvType.Anime && it.region == "India" }
         val anime = all.filter { it.type == TvType.Anime }
         return buildList {
+            if (india.isNotEmpty()) add(HomeSection(title = "Hindi & Indian Hits", items = india.take(80)))
             if (us.isNotEmpty()) add(HomeSection(title = "Trending Movies & Shows", items = us.take(60)))
-            if (india.isNotEmpty()) add(HomeSection(title = "Indian Movies & Series", items = india.take(60)))
             if (anime.isNotEmpty()) add(HomeSection(title = "Anime", items = anime.take(60)))
         }
     }
 
-    /** Scrape the homepages of the active TBCPL / w2w.lol site pool. */
+    /**
+     * Hybrid catalog: scrape the homepages of the active TBCPL / w2w.lol site pool in
+     * parallel with the metadata-only Cinemeta / Kitsu catalogue (posters, years, Hindi and
+     * Indian discovery). Metadata never provides stream links.
+     */
     suspend fun catalog(force: Boolean = false): List<MediaItem> {
         val now = System.currentTimeMillis()
         val cached = StreamCatalogCache.catalog()
@@ -119,37 +123,118 @@ class StreamEngine(private val context: Context) {
         }
         val sites = activePool()
         val raw = coroutineScope {
-            sites.map { host ->
+            val scraped = sites.map { host ->
                 async(Dispatchers.IO) { runCatching { scrapeHome(host) }.getOrDefault(emptyList()) }
-            }.awaitAll().flatten()
+            }
+            val metadata = async(Dispatchers.IO) {
+                withTimeoutOrNull(9000L) {
+                    runCatching { MetadataCatalog.discoverCatalog() }.getOrDefault(emptyList())
+                }.orEmpty()
+            }
+            (scraped + metadata).awaitAll().flatten()
         }
         val merged = mergeItems(raw)
         StreamCatalogCache.setCatalog(merged)
         return merged
     }
 
-    /** Search the active TBCPL / w2w.lol sites through their search endpoints. */
+    /**
+     * Search the active TBCPL / w2w.lol sites in parallel with Cinemeta + Anime Kitsu
+     * metadata search, then rank results with fuzzy matching so typos still find the title.
+     */
     suspend fun search(query: String): List<MediaItem> {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return emptyList()
         val sites = activePool()
         val raw = coroutineScope {
-            sites.map { host ->
+            val scraped = sites.map { host ->
                 async(Dispatchers.IO) { runCatching { scrapeSearch(host, trimmed) }.getOrDefault(emptyList()) }
-            }.awaitAll().flatten()
+            }
+            val metadata = async(Dispatchers.IO) {
+                withTimeoutOrNull(8000L) {
+                    runCatching { MetadataCatalog.search(trimmed) }.getOrDefault(emptyList())
+                }.orEmpty()
+            }
+            (scraped + metadata).awaitAll().flatten()
         }
-        val merged = mergeItems(raw)
-        StreamCatalogCache.putAll(merged)
-        return merged
+        var merged = mergeItems(raw)
+        if (merged.isEmpty()) {
+            // Retry with the consonant skeleton, e.g. "tiitans" -> "titans".
+            val variant = FuzzyMatcher.skeleton(trimmed)
+            if (variant.isNotBlank() && !variant.equals(trimmed, ignoreCase = true)) {
+                val retry = coroutineScope {
+                    val scraped = sites.map { host ->
+                        async(Dispatchers.IO) {
+                            runCatching { scrapeSearch(host, variant) }.getOrDefault(emptyList())
+                        }
+                    }
+                    val metadata = async(Dispatchers.IO) {
+                        withTimeoutOrNull(8000L) {
+                            runCatching { MetadataCatalog.search(variant) }.getOrDefault(emptyList())
+                        }.orEmpty()
+                    }
+                    (scraped + metadata).awaitAll().flatten()
+                }
+                merged = mergeItems(retry)
+            }
+        }
+        val ranked = if (merged.isEmpty()) merged else merged.sortedWith(
+            compareByDescending<MediaItem> { FuzzyMatcher.score(trimmed, it.title) }
+                .thenBy { streamPriority(hostOf(it.site)) },
+        )
+        StreamCatalogCache.putAll(ranked)
+        return ranked
     }
 
-    /** Load details directly from a TBCPL / w2w.lol watch page. */
+    /** Load details directly from a TBCPL / w2w.lol watch page or a metadata URL. */
     suspend fun load(mediaUrl: String): Result<MediaDetails> = runCatching {
         val url = mediaUrl.trim()
         if (url.isBlank()) throw IllegalStateException("Missing media URL")
         val cached = StreamCatalogCache.get(url)
         val isUrl = url.startsWith("http://", true) || url.startsWith("https://", true)
         if (!isUrl) throw IllegalStateException("Unsupported media URL")
+
+        if (MetadataCatalog.isMetadataUrl(url)) {
+            val meta = MetadataCatalog.fetchMeta(url) ?: throw IllegalStateException("Metadata request failed")
+            val title = meta.name.ifBlank { cached?.title.orEmpty() }.ifBlank { "Untitled" }
+            val poster = meta.posterUrl.ifBlank { cached?.posterUrl.orEmpty() }
+            val episodes = when {
+                meta.type == TvType.Movie -> listOf(
+                    EpisodeItem(
+                        id = url,
+                        name = title,
+                        season = 0,
+                        episode = 0,
+                        data = url,
+                        posterUrl = poster,
+                    ),
+                )
+                meta.episodes.isNotEmpty() -> meta.episodes
+                else -> listOf(
+                    EpisodeItem(
+                        id = url,
+                        name = title,
+                        season = 1,
+                        episode = 1,
+                        data = url,
+                        posterUrl = poster,
+                    ),
+                )
+            }
+            return@runCatching MediaDetails(
+                title = title,
+                backdropUrl = meta.backgroundUrl.ifBlank { poster },
+                posterUrl = poster,
+                synopsis = meta.synopsis,
+                year = meta.year ?: cached?.year,
+                rating = meta.rating ?: cached?.rating,
+                type = meta.type,
+                episodes = episodes,
+                language = meta.language.ifBlank { cached?.language.orEmpty() },
+                region = meta.region.ifBlank { cached?.region.orEmpty() },
+                serverUrls = cached?.serverUrls.orEmpty(),
+            )
+        }
         val host = hostOf(url).orEmpty()
         val meta = siteMeta(host)
         val html = fetchHtml(url)
@@ -269,10 +354,15 @@ class StreamEngine(private val context: Context) {
         }
         val baseWatchUrls = watchUrls
             .filter { it.startsWith("http://", true) || it.startsWith("https://", true) }
+            .filterNot { MetadataCatalog.isMetadataUrl(it) }
             .distinct()
             .sortedBy { streamPriority(hostOf(it)) }
+        val pageRef = mediaPageUrl.takeIf {
+            it.isNotBlank() && (it.startsWith("http://", true) || it.startsWith("https://", true)) &&
+                !MetadataCatalog.isMetadataUrl(it)
+        }.orEmpty()
 
-        // Resolve TMDB / IMDb id from URLs and the top matched watch pages.
+        // Resolve TMDB / IMDb id from URLs, the top matched watch pages and Cinemeta / Kitsu.
         var tmdbId: String? = null
         var imdbId: String? = null
         val tmdbOrgRegex = Regex("themoviedb\\.org/(?:movie|tv)/(\\d+)")
@@ -287,7 +377,7 @@ class StreamEngine(private val context: Context) {
             }
             if (imdbId == null) imdbId = imdbRegex.find(text)?.value
         }
-        scanIds(baseWatchUrls.joinToString(" ") + " " + mediaPageUrl)
+        scanIds(baseWatchUrls.joinToString(" ") + " " + mediaPageUrl + " " + episodeData)
         if (tmdbId == null && baseWatchUrls.isNotEmpty()) {
             val pages = coroutineScope {
                 baseWatchUrls.take(4).map { url ->
@@ -298,15 +388,31 @@ class StreamEngine(private val context: Context) {
             }
             pages.forEach { scanIds(it) }
         }
+        if (tmdbId.isNullOrBlank() || imdbId.isNullOrBlank()) {
+            val resolved = withTimeoutOrNull(12000L) {
+                runCatching { MetadataCatalog.resolveMeta(cleanTitle, imdbId, isSeries) }.getOrNull()
+            }
+            if (resolved != null) {
+                if (tmdbId.isNullOrBlank()) tmdbId = resolved.tmdbId.takeIf { it.isNotBlank() }
+                if (imdbId.isNullOrBlank()) imdbId = resolved.imdbId.takeIf { it.isNotBlank() }
+            }
+        }
 
         val directRoutes = directPlayerRoutes(tmdbId, imdbId, isSeries, s, e)
         val episodeRoutes = linkedSetOf<String>()
         if (slug.isNotBlank()) {
-            if (isSeries) {
-                episodeRoutes.add("https://watchanimeworld.one/episode/$slug-${s}x$e/")
-                episodeRoutes.add("https://miruro.to/watch/$slug-episode-$e")
-            } else {
-                episodeRoutes.add("https://miruro.to/watch/$slug")
+            val slugs = LinkedHashSet<String>()
+            slugs.add(slug)
+            cleanTitle.substringBefore(':').trim().takeIf { it.length >= 2 }?.let { slugs.add(slugify(it)) }
+            for (animeSlug in slugs) {
+                if (isSeries) {
+                    episodeRoutes.add("https://miruro.to/watch/$animeSlug-episode-$e")
+                    episodeRoutes.add("https://animepahe.pw/play/$animeSlug")
+                    episodeRoutes.add("https://watchanimeworld.one/episode/$animeSlug-${s}x$e/")
+                    episodeRoutes.add("https://animesalt.cx/episode/$animeSlug-${s}x$e/")
+                } else {
+                    episodeRoutes.add("https://miruro.to/watch/$animeSlug")
+                }
             }
         }
         val apiRoutes = tmdbId?.takeIf { it.isNotBlank() }?.let { id ->
@@ -378,9 +484,11 @@ class StreamEngine(private val context: Context) {
         // Stage 1: fast parallel HTTP + recursive iframe extractor (5 seconds).
         val stage1Deadline = System.currentTimeMillis() + 5000L
         val stage1Targets = LinkedHashMap<String, String>() // url -> referer
-        for (url in baseWatchUrls.take(3)) stage1Targets.putIfAbsent(url, mediaPageUrl.ifBlank { url })
+        for (url in baseWatchUrls.take(3)) stage1Targets.putIfAbsent(url, pageRef.ifBlank { url })
         for (url in episodeRoutes) stage1Targets.putIfAbsent(url, "https://${hostOf(url).orEmpty()}/")
-        for (url in directRoutes.take(4)) stage1Targets.putIfAbsent(url, mediaPageUrl.ifBlank { url })
+        for (url in directRoutes) {
+            stage1Targets.putIfAbsent(url, "https://${hostOf(url).orEmpty()}/")
+        }
         for (url in apiRoutes) stage1Targets.putIfAbsent(url, "https://rivestream.app/")
 
         val seenPages = Collections.synchronizedSet(LinkedHashSet<String>())
@@ -394,23 +502,23 @@ class StreamEngine(private val context: Context) {
         val iframeUrls = LinkedHashSet<String>()
         for (probe in stage1) {
             if (probe.streams.isNotEmpty()) {
-                addUrls(probe.streams, mediaPageUrl.ifBlank { baseWatchUrls.firstOrNull().orEmpty() })
+                addUrls(probe.streams, pageRef.ifBlank { baseWatchUrls.firstOrNull().orEmpty() })
             }
             iframeUrls.addAll(probe.frames)
         }
 
-        // Stage 2: silent 1dp WebView sniffer, 12s parallel across the top 4 URLs.
+        // Stage 2: silent 1dp WebView sniffer, 14s parallel across the top 4 URLs.
         val stage2Targets = LinkedHashMap<String, String>() // url -> referer
         for (frame in iframeUrls) {
             if (stage2Targets.size >= 4) break
-            stage2Targets.putIfAbsent(frame, mediaPageUrl.ifBlank { baseWatchUrls.firstOrNull() ?: frame })
+            stage2Targets.putIfAbsent(frame, pageRef.ifBlank { baseWatchUrls.firstOrNull() ?: frame })
         }
         for (url in directRoutes + episodeRoutes + baseWatchUrls) {
             if (stage2Targets.size >= 4) break
             val ref = if (url in baseWatchUrls) {
-                mediaPageUrl.ifBlank { url }
+                pageRef.ifBlank { url }
             } else {
-                mediaPageUrl.ifBlank { "https://${hostOf(url).orEmpty()}/" }
+                pageRef.ifBlank { "https://${hostOf(url).orEmpty()}/" }
             }
             stage2Targets.putIfAbsent(url, ref)
         }
@@ -453,6 +561,8 @@ class StreamEngine(private val context: Context) {
             "https://flickystream.mov/movie/$id",
             "https://primeflix.to/movie/$id",
             "https://netplayz.top/movie/$id",
+            "https://cinema.bz/movie/$id",
+            "https://nepu.cc/movie/$id",
         ) else listOf(
             "https://rivestream.app/embed?type=tv&id=$id&season=$s&episode=$e",
             "https://1waves.gd/tv/$id/$s/$e",
@@ -460,6 +570,8 @@ class StreamEngine(private val context: Context) {
             "https://flickystream.mov/tv/$id/$s/$e",
             "https://primeflix.to/tv/$id/$s/$e",
             "https://netplayz.top/tv/$id/$s/$e",
+            "https://cinema.bz/tv/$id/$s/$e",
+            "https://nepu.cc/tv/$id/$s/$e",
         )
     }
 
