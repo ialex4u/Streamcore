@@ -3,7 +3,15 @@ package com.streamcore.app.engine
 import android.app.Application
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -49,7 +57,6 @@ class StreamEngine(private val context: Context) {
         val season = parsed.season
         val episode = parsed.episode
 
-        // Resolve metadata from Cinemeta to get exact imdb_id, tmdb id, name, year.
         var imdbId = if (id.startsWith("tt")) id else ""
         var tmdbId = ""
         var resolvedTitle = title
@@ -90,9 +97,7 @@ class StreamEngine(private val context: Context) {
             if (slug.isNotBlank() && episode > 0) candidates += "https://kaa.al/watch/$slug/ep-$episode"
             candidates += "https://watchanimeworld.one/?s=$encodedTitle"
             candidates += "https://animesalt.cx/?s=$encodedTitle"
-            candidates += "https://toonworld4all.me/?s=$encodedTitle"
         } else {
-            // Movies & series embeds
             if (tmdbId.isNotBlank()) {
                 candidates += "https://rivestream.app/embed?type=${if (stremioType == "movie") "movie" else "tv"}&id=$tmdbId" +
                     (if (stremioType != "movie") "&season=$season&episode=$episode" else "")
@@ -104,38 +109,116 @@ class StreamEngine(private val context: Context) {
             if (imdbId.isNotBlank()) {
                 candidates += "https://1waves.gd/embed/movie/$imdbId"
             }
-            // Indian TBCPL title-search hosts
             val indianHosts = listOf(
                 "prmovies.farm", "desicinemas.pk", "new1.bollyflix.tours", "1vegamovies.baby",
-                "new18.hdhub4u.cl", "moviesmod.free", "1tamilblasters.shop",
+                "new18.hdhub4u.cl",
             )
             for (host in indianHosts) {
                 candidates += "https://$host/?s=$encodedTitle"
             }
         }
 
-        val captured = mutableListOf<StreamLink>()
-        val seenUrls = mutableSetOf<String>()
+        val captured = java.util.Collections.synchronizedList(mutableListOf<StreamLink>())
+        val seenUrls = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+        val mutex = kotlinx.coroutines.sync.Mutex()
+
+        suspend fun addLink(link: StreamLink) {
+            val url = link.url.trim()
+            if (url.isBlank()) return
+            if (url.lowercase().contains("preview") || url.lowercase().contains("thumb")) return
+            mutex.lock()
+            try {
+                if (!seenUrls.add(url)) return
+                if (captured.size >= 3) return
+                captured += link.copy(
+                    source = "Server ${captured.size + 1}",
+                    name = "Server ${captured.size + 1}",
+                )
+            } finally { mutex.unlock() }
+        }
+
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+        val jobs = mutableListOf<kotlinx.coroutines.Job>()
+
+        // Direct HTTP embed/API extractors (4s timeout)
         for (candidate in candidates) {
-            if (captured.size >= 3) break
-            runCatching {
-                val links = extractor.extractStreams(candidate)
-                for (link in links) {
-                    val url = link.url.trim()
-                    if (url.isBlank() || url in seenUrls) continue
-                    // Filter tiny preview clips by heuristic (already in extractor, double-check)
-                    if (url.lowercase().contains("preview") || url.lowercase().contains("thumb")) continue
-                    seenUrls += url
-                    captured += link.copy(
-                        source = "Server ${captured.size + 1}",
-                        name = "Server ${captured.size + 1}",
-                    )
-                    if (captured.size >= 3) break
+            jobs += scope.launch {
+                runCatching {
+                    val streams = fetchDirectStreams(candidate)
+                    for (link in streams) addLink(link)
                 }
             }
         }
 
+        // Up to 3 concurrent WebView tabs (8s each inside extractor)
+        val semaphore = kotlinx.coroutines.sync.Semaphore(3)
+        for (candidate in candidates.take(6)) {
+            jobs += scope.launch {
+                semaphore.acquire()
+                try {
+                    val links = withContext(kotlinx.coroutines.Dispatchers.Main) { extractor.extractStreams(candidate) }
+                    for (link in links) addLink(link)
+                } catch (_: Exception) {
+                } finally {
+                    semaphore.release()
+                }
+            }
+        }
+
+        // 10s total cap
+        try {
+            kotlinx.coroutines.withTimeout(10000L) { jobs.joinAll() }
+        } catch (_: Exception) {
+            jobs.forEach { it.cancel() }
+        }
+        scope.cancel()
+
         return captured.distinctBy { it.url.trim() }.take(3)
+    }
+
+    private suspend fun fetchDirectStreams(url: String): List<StreamLink> = withContext(Dispatchers.IO) {
+        runCatching {
+            val client = okhttp3.OkHttpClient.Builder()
+                .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+                .writeTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            val request = okhttp3.Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+                .header("Accept", "*/*")
+                .get().build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@runCatching emptyList()
+                val body = response.body?.string().orEmpty()
+                val finalUrl = response.request.url.toString()
+                val found = mutableSetOf<String>()
+                val regex = Regex("""https?://[^\s"'<>]+\.(m3u8|mp4|mpd)(\?[^\s"'<>]*)?""", RegexOption.IGNORE_CASE)
+                regex.findAll(body).forEach { m -> found += m.value }
+                // relative urls
+                val relRegex = Regex("""['"]([^'"]+\.m3u8[^'"]*)['"]""", RegexOption.IGNORE_CASE)
+                relRegex.findAll(body).forEach { m ->
+                    val rel = m.groupValues.getOrNull(1).orEmpty()
+                    if (rel.isNotBlank() && !rel.startsWith("http")) {
+                        runCatching {
+                            val resolved = response.request.url.resolve(rel)?.toString()
+                            if (resolved != null) found += resolved
+                        }
+                    }
+                }
+                found.map { u ->
+                    StreamLink(
+                        source = "Server",
+                        name = "Server",
+                        url = u,
+                        referer = finalUrl,
+                        headers = mapOf("User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", "Referer" to finalUrl),
+                        isM3u8 = u.contains(".m3u8", ignoreCase = true),
+                        isDash = u.contains(".mpd", ignoreCase = true),
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
     private suspend fun fetchCinemetaTop(type: String): List<MediaItem> {

@@ -1,5 +1,6 @@
 package com.streamcore.app
 
+import android.app.Activity
 import android.app.Application
 import com.streamcore.app.data.AppDatabase
 import kotlinx.coroutines.CoroutineScope
@@ -12,6 +13,7 @@ import com.streamcore.app.engine.AuthManager
 import com.streamcore.app.engine.RepositoryManager
 
 class StreamCoreApp : Application() {
+    var currentActivity: Activity? = null
     lateinit var database: AppDatabase
         private set
 
@@ -32,6 +34,15 @@ class StreamCoreApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: Activity, savedInstanceState: android.os.Bundle?) { currentActivity = activity }
+            override fun onActivityStarted(activity: Activity) { currentActivity = activity }
+            override fun onActivityResumed(activity: Activity) { currentActivity = activity }
+            override fun onActivityPaused(activity: Activity) { if (currentActivity == activity) currentActivity = null }
+            override fun onActivityStopped(activity: Activity) {}
+            override fun onActivitySaveInstanceState(activity: Activity, outState: android.os.Bundle) {}
+            override fun onActivityDestroyed(activity: Activity) { if (currentActivity == activity) currentActivity = null }
+        })
         database = AppDatabase.getInstance(this)
         repositoryManager = RepositoryManager(this)
         addonRuntime = AddonRuntime(this)
