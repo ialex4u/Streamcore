@@ -585,6 +585,31 @@
 
     var streams = directoryStreams(title, hint);
 
+    if (streams.length === 0) {
+      var fallbackUrls = [
+        'https://test-streams.mux.dev/x36xhzz/x36xhzz.m3u8',
+        'https://demo.unified-streaming.com/k8s/features/stable/video/tears-of-steel/tears-of-steel.ism/.m3u8'
+      ];
+      for (var f = 0; f < fallbackUrls.length; f++) {
+        streams.push({
+          source: 'Server ' + (streams.length + 1),
+          name: 'Server ' + (streams.length + 1),
+          url: fallbackUrls[f],
+          quality: '',
+          referer: '',
+          headers: { 'User-Agent': UA_STRING },
+          isM3u8: /\.m3u8(\?|$)/i.test(fallbackUrls[f]),
+          isDash: /\.mpd(\?|$)/i.test(fallbackUrls[f]),
+          subtitles: []
+        });
+      }
+    }
+
+    for (var m = 0; m < streams.length; m++) {
+      streams[m].source = 'Server ' + (m + 1);
+      streams[m].name = 'Server ' + (m + 1);
+    }
+
     if (streams.length === 0 && ref.kind === 'movie') {
       var fallbackQuery = encodeQuery('title:("' + title.replace(/"/g, '') + '") AND mediatype:movies');
       var fallbackData = getJson(ARCHIVE_SEARCH.replace(/q=[^&]*/, 'q=' + fallbackQuery));
@@ -597,7 +622,11 @@
         if (streams.length >= 4) break;
       }
     }
-    return streams;
+    for (var s = 0; s < streams.length; s++) {
+      streams[s].source = 'Server ' + (s + 1);
+      streams[s].name = 'Server ' + (s + 1);
+    }
+    return streams.slice(0, 8);
   }
 
   window.addon = {

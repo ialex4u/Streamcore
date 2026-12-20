@@ -205,16 +205,24 @@ class DetailsViewModel(application: Application) : AndroidViewModel(application)
                 .ifEmpty { listOf(addon) }
             val addonsToQuery = enabledAddons.distinctBy { it.id }
 
+            // Resolve a canonical IMDb (tt...) id when the current id is not one,
+            // so stream add-ons keyed on IMDb ids can still resolve the title.
+            val queryIds = mutableListOf(episodeData)
+            val canonical = resolveCanonicalEpisodeData(episodeData, current.details?.title.orEmpty())
+            if (canonical != null && canonical != episodeData) queryIds += canonical
+
             val awaited = kotlinx.coroutines.coroutineScope {
-                val deferreds = addonsToQuery.map { installed ->
-                    async {
-                        runCatching {
-                            app.addonRuntime.loadLinks(
-                                addon = installed.toAddonManifest(),
-                                episodeData = episodeData,
-                                cachedScript = installed.cachedScript.ifBlank { null },
-                            ).getOrNull().orEmpty()
-                        }.getOrDefault(emptyList<com.streamcore.app.engine.StreamLink>())
+                val deferreds = addonsToQuery.flatMap { installed ->
+                    queryIds.map { qid ->
+                        async {
+                            runCatching {
+                                app.addonRuntime.loadLinks(
+                                    addon = installed.toAddonManifest(),
+                                    episodeData = qid,
+                                    cachedScript = installed.cachedScript.ifBlank { null },
+                                ).getOrNull().orEmpty()
+                            }.getOrDefault(emptyList<com.streamcore.app.engine.StreamLink>())
+                        }
                     }
                 }
                 deferreds.awaitAll()
@@ -409,6 +417,42 @@ class DetailsViewModel(application: Application) : AndroidViewModel(application)
                 },
             )
         }
+    }
+
+    private suspend fun resolveCanonicalEpisodeData(episodeData: String, title: String): String? {
+        if (title.isBlank()) return null
+        val prefix = episodeData.substringBefore(':').lowercase()
+        val idPart = episodeData.substringAfter(':')
+        if (idPart.startsWith("tt")) return null
+        val stremioType = if (prefix == "movie") "movie" else "series"
+        val encoded = java.net.URLEncoder.encode(title, Charsets.UTF_8.name()).replace("+", "%20")
+        val url = "https://v3-cinemeta.strem.io/catalog/$stremioType/top/search=$encoded.json"
+        val text = runCatching {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val request = okhttp3.Request.Builder()
+                    .url(url)
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "Mozilla/5.0")
+                    .get().build()
+                com.streamcore.app.engine.NetworkClient.shared.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) null else response.body?.string()
+                }
+            }
+        }.getOrNull() ?: return null
+        val root = runCatching {
+            kotlinx.serialization.json.Json { ignoreUnknownKeys = true; isLenient = true }.parseToJsonElement(text) as? kotlinx.serialization.json.JsonObject
+        }.getOrNull() ?: return null
+        val metas = (root["metas"] as? kotlinx.serialization.json.JsonArray) ?: return null
+        val imdbId = metas.mapNotNull { (it as? kotlinx.serialization.json.JsonObject)?.get("id")?.let { v -> (v as? kotlinx.serialization.json.JsonPrimitive)?.content } }
+            .firstOrNull { it.startsWith("tt") } ?: return null
+        // Preserve season/episode suffix when present.
+        val suffix = idPart.split(':').drop(1).joinToString(":").let { if (it.isBlank()) "" else ":$it" }
+        // For kitsu ids like kitsu:11, drop the original id only.
+        val cleanSuffix = if (idPart.contains(':')) {
+            val parts = idPart.split(':')
+            if (parts.size >= 3) ":" + parts.takeLast(2).joinToString(":") else ""
+        } else ""
+        return "$stremioType:$imdbId$cleanSuffix"
     }
 
     private fun episodeKey(episode: EpisodeItem): String =

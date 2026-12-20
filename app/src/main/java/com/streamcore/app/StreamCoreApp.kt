@@ -2,6 +2,9 @@ package com.streamcore.app
 
 import android.app.Application
 import com.streamcore.app.data.AppDatabase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import com.streamcore.app.data.DownloadTracker
 import com.streamcore.app.data.SettingsDataStore
 import com.streamcore.app.engine.AddonRuntime
@@ -35,5 +38,8 @@ class StreamCoreApp : Application() {
         settingsDataStore = SettingsDataStore(this)
         authManager = AuthManager(this)
         downloadTracker = DownloadTracker(this)
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching { repositoryManager.bootstrapDefaults() }
+        }
     }
 }

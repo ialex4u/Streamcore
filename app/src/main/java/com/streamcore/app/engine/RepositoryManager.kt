@@ -103,6 +103,18 @@ class RepositoryManager(
     private val _snapshot = MutableStateFlow(RepositorySnapshot())
     val snapshot: StateFlow<RepositorySnapshot> = _snapshot.asStateFlow()
 
+    /**
+     * Registers the built-in Stremio add-ons and Indian CloudStream repositories on first launch.
+     */
+    suspend fun bootstrapDefaults() {
+        val urls = mutableListOf<String>()
+        urls += com.streamcore.app.engine.SecurityVault.stremioPresets().map { it.second }
+        urls += listOf("csx", "phisherrepo")
+        for (raw in urls) {
+            runCatching { addRepository(raw) }
+        }
+    }
+
     private val _availableAddons = MutableStateFlow<List<AddonManifest>>(emptyList())
     val availableAddons: StateFlow<List<AddonManifest>> = _availableAddons.asStateFlow()
 
