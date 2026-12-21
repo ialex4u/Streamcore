@@ -1,52 +1,57 @@
-# StreamCore release rules: shrink, rename, and flatten classes aggressively.
+# ProGuard / R8 Rules for AnyFilm
 
--allowaccessmodification
--repackageclasses ''
--optimizationpasses 5
+# Preserve line numbers and source files for clean crash logs
+-keepattributes SourceFile,LineNumberTable
+-keepattributes Signature,InnerClasses,EnclosingMethod
+-keepattributes RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations,AnnotationDefault
 
-# Keep annotations, inner-class data, and generic signatures needed by
-# kotlinx.serialization, Room, and the WebView bridge.
--keepattributes *Annotation*, InnerClasses, Signature, Exceptions, EnclosingMethod, RuntimeVisibleAnnotations, RuntimeVisibleParameterAnnotations, AnnotationDefault, JavascriptInterface
-
-# Remove debug and verbose log calls from release builds.
--assumenosideeffects class android.util.Log {
-    public static int d(...);
-    public static int v(...);
+# 1. Moshi & Data Models
+-keep class com.streamcore.app.data.model.** { *; }
+-keep class com.squareup.moshi.** { *; }
+-keepclassmembers class * {
+    @com.squareup.moshi.Json *;
+    @com.squareup.moshi.JsonClass *;
 }
+-keep class * extends com.squareup.moshi.JsonAdapter { *; }
+-keep class com.streamcore.app.data.model.*JsonAdapter { *; }
 
-# kotlinx.serialization generated serializers and companions.
--keep,includedescriptorclasses class com.streamcore.app.**$$serializer { *; }
--keepclassmembers class com.streamcore.app.** {
-    *** Companion;
-}
--keepclasseswithmembers class com.streamcore.app.** {
-    kotlinx.serialization.KSerializer serializer(...);
-}
-
-# Room entities, DAOs, converters, and generated database implementation.
--keep class com.streamcore.app.data.** { *; }
--keep @androidx.room.Entity class * { *; }
+# 2. Room Database & Local Cache
+-keep class com.streamcore.app.data.local.** { *; }
 -keep class * extends androidx.room.RoomDatabase { *; }
--keepclassmembers class * extends androidx.room.RoomDatabase {
-    <init>();
-}
 
-# JavaScript bridge methods called from add-on WebViews.
--keepclassmembers class com.streamcore.app.engine.AddonRuntime$Bridge {
-    @android.webkit.JavascriptInterface <methods>;
-}
+# 3. Google Cast Framework
+-keep class com.streamcore.app.cast.** { *; }
+-keep class * extends com.google.android.gms.cast.framework.OptionsProvider { *; }
+-keep class com.google.android.gms.cast.framework.** { *; }
 
-# OkHttp, Okio, and the DNS-over-HTTPS module.
+# 4. Local Proxy Server (LocalMovieBoxServer)
+-keep class com.streamcore.app.data.network.LocalMovieBoxServer** { *; }
+-keep class fi.iki.elonen.** { *; }
+
+# 5. Retrofit & OkHttp
 -dontwarn okhttp3.**
--dontwarn okio.**
--dontwarn org.conscrypt.**
--dontwarn org.bouncycastle.**
--dontwarn org.openjsse.**
--dontwarn javax.annotation.**
--keep class okhttp3.dnsoverhttps.DnsOverHttps { *; }
--keep class okhttp3.dnsoverhttps.DnsOverHttps$Builder { *; }
+-dontwarn retrofit2.**
+-keep class retrofit2.** { *; }
+-keepclasseswithmembers class * {
+    @retrofit2.http.* <methods>;
+}
 
-# Jsoup and Media3 use optional platform classes.
--dontwarn org.jsoup.**
+# 6. Coil & Coil SVG
+-keep class coil.** { *; }
+-keep class com.caverock.androidsvg.** { *; }
+
+# 7. Media3 / ExoPlayer
+-keep class androidx.media3.** { *; }
 -dontwarn androidx.media3.**
--dontwarn kotlinx.coroutines.**
+
+# 8. Kotlin & Coroutines
+-dontwarn kotlin.reflect.**
+
+# 9. Anti-Decompilation & Maximum Obfuscation
+-repackageclasses ''
+-allowaccessmodification
+-overloadaggressively
+-renamesourcefileattribute SourceFile
+
+# Protect SecurityGuard from being stripped
+-keep class com.streamcore.app.util.SecurityGuard { *; }

@@ -1,58 +1,146 @@
 package com.streamcore.app
 
 import android.Manifest
-import android.content.pm.PackageManager
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
+import androidx.appcompat.app.AppCompatActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
-import com.streamcore.app.StreamCoreApp
-import com.streamcore.app.ui.navigation.AppNavigation
-import com.streamcore.app.ui.screens.AuthScreen
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import com.streamcore.app.data.network.LocalMovieBoxServer
+import com.streamcore.app.data.network.MovieBoxLocalRouter
+import com.streamcore.app.ui.screens.MovieBoxApp
 import com.streamcore.app.ui.theme.StreamCoreTheme
+import com.streamcore.app.ui.theme.StreamUiPrefs
+import com.streamcore.app.ui.viewmodel.MovieViewModel
+import com.streamcore.app.util.AppNotificationHelper
 
-class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+class MainActivity : AppCompatActivity() {
+    private val viewModel: MovieViewModel by viewModels()
+    private var localServer: LocalMovieBoxServer? = null
 
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
-        )
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
-            ActivityCompat.requestPermissions(
-                this,
-                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                NOTIFICATION_PERMISSION_REQUEST,
-            )
-        }
-
-        setContent {
-            StreamCoreTheme {
-                val app = application as StreamCoreApp
-                val session by app.authManager.session.collectAsState()
-                if (session == null) {
-                    AuthScreen(authManager = app.authManager)
-                } else {
-                    AppNavigation()
-                }
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val prefs = com.streamcore.app.data.preferences.PreferencesManager(this)
+            if (!prefs.welcomeNotificationSent) {
+                AppNotificationHelper.showWelcomeNotification(this)
+                prefs.welcomeNotificationSent = true
             }
         }
     }
 
-    companion object {
-        private const val NOTIFICATION_PERMISSION_REQUEST = 1001
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // Anti-tamper & Anti-Frida environment check
+        if (com.streamcore.app.util.SecurityGuard.isFridaOrHookDetected()) {
+            finishAffinity()
+            return
+        }
+
+        AppNotificationHelper.ensureChannels(this)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !AppNotificationHelper.hasNotificationPermission(this)
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            val prefs = com.streamcore.app.data.preferences.PreferencesManager(this)
+            if (!prefs.welcomeNotificationSent) {
+                AppNotificationHelper.showWelcomeNotification(this)
+                prefs.welcomeNotificationSent = true
+            }
+        }
+        
+        try {
+            com.google.android.gms.cast.framework.CastContext.getSharedInstance(this)
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+        
+        // Initialize DNS-over-HTTPS before network/image clients
+        com.streamcore.app.data.network.AppDohDns.init(applicationContext)
+        com.streamcore.app.data.network.PikaShowNetworkClient.init(applicationContext)
+
+        // Pre-warm in-process MovieBox token router without opening any local proxy socket
+        MovieBoxLocalRouter.getInstance(applicationContext)
+
+        val imageDispatcher = okhttp3.Dispatcher().apply {
+            maxRequests = 128
+            maxRequestsPerHost = 48
+        }
+
+        // Dedicated high-speed OkHttpClient for image/poster loading with parallel connection pool
+        val imageOkHttpClient = okhttp3.OkHttpClient.Builder()
+            .dns(com.streamcore.app.data.network.AppDohDns)
+            .dispatcher(imageDispatcher)
+            .connectionPool(com.streamcore.app.data.network.AppDohDns.registerConnectionPool(okhttp3.ConnectionPool(64, 15, java.util.concurrent.TimeUnit.MINUTES)))
+            .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+
+        // Configure high-performance Coil ImageLoader with instant Memory & Disk cache and SVG support
+        val imageLoader = coil.ImageLoader.Builder(applicationContext)
+            .components {
+                add(coil.decode.SvgDecoder.Factory())
+            }
+            .okHttpClient(imageOkHttpClient)
+            .memoryCache {
+                coil.memory.MemoryCache.Builder(applicationContext)
+                    .maxSizePercent(0.35) // 35% app memory dedicated to instant poster display
+                    .strongReferencesEnabled(true)
+                    .build()
+            }
+            .diskCache {
+                coil.disk.DiskCache.Builder()
+                    .directory(applicationContext.cacheDir.resolve("image_cache"))
+                    .maxSizeBytes(250L * 1024 * 1024) // 250MB persistent fast disk cache
+                    .build()
+            }
+            .respectCacheHeaders(false) // Cache posters aggressively regardless of remote headers
+            .crossfade(false) // Instant 0ms transition for zero display lag
+            .allowHardware(true) // Direct GPU rendering for fastest draw speed
+            .allowRgb565(true) // Reduce memory footprint by 50% for 2x faster bitmap decode
+            .build()
+        coil.Coil.setImageLoader(imageLoader)
+
+        enableEdgeToEdge(
+            statusBarStyle = androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = androidx.activity.SystemBarStyle.dark(android.graphics.Color.parseColor("#0D0D11"))
+        )
+        StreamUiPrefs.load(applicationContext)
+        setContent {
+            StreamCoreTheme {
+                MovieBoxApp(viewModel = viewModel)
+            }
+        }
+        viewModel.handleNotificationIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        viewModel.handleNotificationIntent(intent)
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (!com.streamcore.app.cast.CastForegroundService.isCasting) {
+            LocalMovieBoxServer.getInstance(applicationContext, 3000).stop()
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (viewModel.playInfo != null) {
+            val pipBuilder = android.app.PictureInPictureParams.Builder()
+            val aspectRatio = android.util.Rational(16, 9)
+            pipBuilder.setAspectRatio(aspectRatio)
+            enterPictureInPictureMode(pipBuilder.build())
+        }
     }
 }

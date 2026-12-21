@@ -1,8 +1,8 @@
 package com.streamcore.app.ui.screens
 
-import androidx.compose.animation.Crossfade
-import androidx.compose.foundation.BorderStroke
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -10,39 +10,38 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,369 +50,600 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.viewmodel.compose.viewModel
-import coil3.compose.AsyncImage
-import coil3.compose.LocalPlatformContext
-import coil3.request.ImageRequest
-import coil3.request.crossfade
-import com.streamcore.app.data.WatchHistoryEntity
-import com.streamcore.app.engine.HomeSection
-import com.streamcore.app.engine.MediaItem
-import com.streamcore.app.ui.components.EmptyState
-import com.streamcore.app.ui.components.GlassCard
-import com.streamcore.app.ui.components.LoadingCard
-import com.streamcore.app.ui.components.MediaCard
-import com.streamcore.app.ui.components.PosterImage
-import com.streamcore.app.ui.components.ProgressBar
-import com.streamcore.app.ui.components.SectionTitle
-import com.streamcore.app.ui.components.TagPill
-import com.streamcore.app.ui.components.episodeLabel
-import com.streamcore.app.ui.components.isWatched
-import com.streamcore.app.ui.components.progressFraction
-import com.streamcore.app.ui.components.typeLabel
-import com.streamcore.app.ui.theme.CyanHighlight
-import com.streamcore.app.ui.theme.GlassSurface
-import com.streamcore.app.ui.theme.OledBackground
-import com.streamcore.app.ui.theme.SuccessGreen
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.streamcore.app.data.local.FavoriteEntity
+import com.streamcore.app.data.local.HistoryEntity
+import com.streamcore.app.data.model.CategorySection
+import com.streamcore.app.data.model.MovieSubject
+import com.streamcore.app.data.network.OttPlatform
+import com.streamcore.app.data.network.TmdbOttService
+import com.streamcore.app.ui.components.HairlineDivider
+import com.streamcore.app.ui.components.formatTime
+import com.streamcore.app.ui.components.StreamBadge
+import com.streamcore.app.ui.components.StreamCard
+import com.streamcore.app.ui.components.StreamPill
+import com.streamcore.app.ui.components.StreamPosterCard
+import com.streamcore.app.ui.components.StreamProgressBar
+import com.streamcore.app.ui.components.StreamSectionHeader
+import com.streamcore.app.ui.theme.Hairline
+import com.streamcore.app.ui.theme.LocalStreamAccent
+import com.streamcore.app.ui.theme.ObsidianBase
+import com.streamcore.app.ui.theme.ObsidianInteractive
+import com.streamcore.app.ui.theme.ObsidianSurface
+import com.streamcore.app.ui.theme.TabularNumbers
 import com.streamcore.app.ui.theme.TextPrimary
 import com.streamcore.app.ui.theme.TextSecondary
-import com.streamcore.app.ui.theme.WarningAmber
+import com.streamcore.app.ui.theme.TextTertiary
+import com.streamcore.app.ui.viewmodel.MovieViewModel
 import kotlinx.coroutines.delay
 
+/**
+ * StreamCore Home.
+ * Full-bleed edge-faded hero carousel, quick Play / My List actions, OTT platform
+ * pills, Continue Watching with exact progress, and regional category rows.
+ */
 @Composable
 fun HomeScreen(
-    onOpenDetails: (addonId: String, mediaUrl: String) -> Unit,
-    onPlay: (addonId: String, mediaUrl: String, title: String) -> Unit,
-    onOpenExtensions: () -> Unit = {},
-    viewModel: HomeViewModel = viewModel(),
+    viewModel: MovieViewModel,
+    onOpenManageCategories: () -> Unit = {},
+    onOpenProfile: () -> Unit = {}
 ) {
-    val state by viewModel.uiState.collectAsState()
-    val heroItems = remember(state.sections) {
-        state.sections
-            .flatMap { it.items }
-            .filter { it.url.isNotBlank() && it.addonId.isNotBlank() }
-            .distinctBy { it.url }
-            .take(5)
+    val trending by viewModel.trendingMovies.collectAsState()
+    val categoryMovies by viewModel.categoryMovies.collectAsState()
+    val categorySections by viewModel.categorySections.collectAsState()
+    val favorites by viewModel.favoritesList.collectAsState()
+    val history by viewModel.historyList.collectAsState()
+    val selectedCategoryTab = viewModel.selectedCategoryTab
+
+    var selectedPlatform by remember { mutableStateOf<OttPlatform?>(null) }
+    var selectedCollection by remember { mutableStateOf<Pair<CategorySection, MovieSubject>?>(null) }
+    var selectedCategoryIndex by remember { mutableStateOf(0) }
+
+    val activeCategories = viewModel.activeCategories.collectAsState().value
+
+    val validSections = remember(categorySections) {
+        categorySections.filter { sec ->
+            sec.items.isNotEmpty() &&
+                !sec.type.contains("BANNER", true) &&
+                !sec.title.contains("Banner", true) &&
+                !sec.type.contains("SPOTLIGHT", true) &&
+                !sec.title.contains("Spotlight", true) &&
+                !sec.title.contains("Short", true) &&
+                !sec.title.contains("Join Us", true) &&
+                !sec.title.contains("Watch on TV", true) &&
+                !sec.title.contains("Get Free Premium", true) &&
+                !sec.title.contains("Diwali", true) &&
+                !sec.title.contains("Offer", true) &&
+                !sec.type.contains("SINGLE_IMAGE", true)
+        }
     }
-    val nonEmptySections = state.sections.filter { it.items.isNotEmpty() }
+
+    val bannerMovies = remember(categorySections, categoryMovies, trending, validSections) {
+        val bannerSec = categorySections.firstOrNull {
+            it.type.contains("BANNER", true) || it.title.contains("Banner", true) ||
+                it.type.contains("SPOTLIGHT", true) || it.title.contains("Spotlight", true)
+        }
+        val filtered = bannerSec?.items?.filter { b ->
+            b.id.isNotBlank() && b.id != "0" &&
+                !b.name.contains("Diwali", true) &&
+                !b.name.contains("Offer", true) &&
+                !b.name.contains("Premium", true) &&
+                !b.name.contains("Join", true)
+        }.orEmpty()
+        when {
+            filtered.isNotEmpty() -> filtered
+            trending.isNotEmpty() -> trending.take(6)
+            categoryMovies.isNotEmpty() -> categoryMovies.take(6)
+            validSections.isNotEmpty() -> validSections.first().items.take(6)
+            else -> emptyList()
+        }
+    }
+
+    val continueWatching = remember(history) {
+        history.sortedByDescending { it.timestamp }.take(12)
+    }
+
+    val regionLabel = remember(viewModel.customCountryIso) {
+        when (viewModel.customCountryIso.lowercase()) {
+            "in" -> "India"
+            "us" -> "United States"
+            "gb", "uk" -> "United Kingdom"
+            "id" -> "Indonesia"
+            "au" -> "Australia"
+            "" -> "your region"
+            else -> viewModel.customCountryIso.uppercase()
+        }
+    }
+
+    if (selectedPlatform != null) {
+        val platform = selectedPlatform!!
+        BackHandler { selectedPlatform = null }
+        OttHubScreen(
+            platform = platform,
+            viewModel = viewModel,
+            onBack = { selectedPlatform = null }
+        )
+        return
+    }
+
+    val favoriteIds = remember(favorites) { favorites.map { it.id }.toSet() }
+    val accent = LocalStreamAccent.current.color
 
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(OledBackground),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+            .background(ObsidianBase),
+        contentPadding = PaddingValues(bottom = 32.dp)
     ) {
-        item {
-            HomeHeader(onRefresh = viewModel::refresh)
+        // ── Category rail ────────────────────────────────────────────────────
+        if (activeCategories.isNotEmpty()) {
+            item(key = "category_rail") {
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp, bottom = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    itemsIndexed(activeCategories) { index, (catId, catName) ->
+                        StreamPill(
+                            text = catName,
+                            selected = index == selectedCategoryIndex && selectedCategoryTab == index,
+                            onClick = {
+                                selectedCategoryIndex = index
+                                viewModel.selectedCategoryTab = index
+                                viewModel.loadCategoryList(catId)
+                            }
+                        )
+                    }
+                }
+            }
         }
 
-        if (state.isLoading) {
-            item {
-                LoadingCard(text = "Loading your catalog…")
-            }
-        } else if (state.sections.isEmpty()) {
-            item {
-                EmptyState(
-                    title = "Nothing here yet",
-                    message = "Your catalog could not be loaded right now. Try again.",
+        // ── Featured hero ────────────────────────────────────────────────────
+        item(key = "hero") {
+            if (bannerMovies.isNotEmpty()) {
+                HeroCarousel(
+                    movies = bannerMovies,
+                    favoriteIds = favoriteIds,
+                    onPlay = { viewModel.selectSubject(it) },
+                    onToggleList = { viewModel.toggleFavorite(it) }
                 )
-            }
-        } else {
-            if (heroItems.isNotEmpty()) {
-                item {
-                    HeroBanner(
-                        items = heroItems,
-                        bookmarkedKeys = state.bookmarkedKeys,
-                        onPlay = { item ->
-                            onPlay(item.addonId, item.url, item.title)
-                        },
-                        onToggleBookmark = viewModel::toggleBookmark,
-                    )
-                }
-            }
-
-            if (state.continueWatching.isNotEmpty()) {
-                item {
-                    ContinueWatchingRow(
-                        history = state.continueWatching,
-                        onOpenDetails = onOpenDetails,
-                    )
-                }
-            }
-
-            if (state.isLoading) {
-                item {
-                    LoadingCard(text = "Loading your catalog…")
-                }
-            }
-
-            state.error?.let { message ->
-                item {
-                    HomeErrorCard(message = message, onRetry = viewModel::refresh)
-                }
-            }
-
-            items(nonEmptySections) { section ->
-                SectionCarousel(
-                    section = section,
-                    onOpenDetails = onOpenDetails,
-                )
-            }
-
-            if (!state.isLoading && state.error == null && nonEmptySections.isEmpty()) {
-                item {
-                    EmptyState(
-                        title = "Nothing here yet",
-                        message = "Your sources returned no titles. Refresh, or add more sources in Extensions.",
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun HomeHeader(onRefresh: () -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "StreamCore",
-                style = MaterialTheme.typography.headlineMedium,
-                color = TextPrimary,
-            )
-            Spacer(modifier = Modifier.height(3.dp))
-            Text(
-                text = "Movies, series, anime, and live TV in one place.",
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        IconButton(onClick = onRefresh) {
-            Icon(
-                imageVector = Icons.Default.Refresh,
-                contentDescription = "Refresh home",
-                tint = CyanHighlight,
-            )
-        }
-    }
-}
-
-@Composable
-private fun HomeSkeleton() {
-    val transition = rememberInfiniteTransition(label = "home-skeleton")
-    val alpha by transition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 0.6f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "shimmer-alpha",
-    )
-    val brush = Brush.linearGradient(
-        colors = listOf(
-            Color.White.copy(alpha = alpha * 0.06f),
-            Color.White.copy(alpha = alpha * 0.16f),
-            Color.White.copy(alpha = alpha * 0.06f),
-        ),
-    )
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        repeat(3) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(180.dp)
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(brush),
-            )
-        }
-    }
-}
-
-@Composable
-private fun OnboardingCard(onOpenExtensions: () -> Unit) {
-    GlassCard(
-        modifier = Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(24.dp),
-    ) {
-        TagPill(text = "GET STARTED")
-        Spacer(modifier = Modifier.height(12.dp))
-        Text(
-            text = "Welcome to StreamCore",
-            style = MaterialTheme.typography.headlineMedium,
-            color = TextPrimary,
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = "Add a community repository to install your first add-on. Your catalog and home page appear here.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = TextSecondary,
-        )
-        Spacer(modifier = Modifier.height(18.dp))
-        Button(
-            onClick = onOpenExtensions,
-            shape = RoundedCornerShape(50),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 11.dp),
-        ) {
-            Icon(imageVector = Icons.Default.Add, contentDescription = null)
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(text = "Open Extensions")
-        }
-    }
-}
-
-@Composable
-private fun HeroBanner(
-    items: List<MediaItem>,
-    bookmarkedKeys: Set<String>,
-    onPlay: (MediaItem) -> Unit,
-    onToggleBookmark: (MediaItem) -> Unit,
-) {
-    if (items.isEmpty()) return
-
-    var index by remember(items) { mutableIntStateOf(0) }
-    val currentIndex = index.coerceIn(0, items.lastIndex)
-    val currentItem = items[currentIndex]
-    val context = LocalPlatformContext.current
-
-    LaunchedEffect(items) {
-        if (items.size > 1) {
-            while (true) {
-                delay(5_000L)
-                index = (index.coerceIn(0, items.lastIndex) + 1) % items.size
-            }
-        }
-    }
-
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Crossfade(targetState = currentItem, label = "hero-banner") { hero ->
-            val heroBookmarked = bookmarkKey(hero.url, hero.addonId) in bookmarkedKeys
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(370.dp)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(GlassSurface),
-            ) {
-                if (hero.posterUrl.isNotBlank()) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(hero.posterUrl)
-                            .crossfade(true)
-                            .build(),
-                        contentDescription = hero.title,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.matchParentSize(),
-                    )
-                }
+            } else if (viewModel.isDashboardLoading) {
                 Box(
                     modifier = Modifier
-                        .matchParentSize()
+                        .fillMaxWidth()
+                        .height(320.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = accent, strokeWidth = 2.dp)
+                }
+            } else {
+                StreamCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 16.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        horizontalAlignment = Alignment.Start
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.WifiOff,
+                            contentDescription = null,
+                            tint = TextSecondary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "Nothing loaded yet",
+                            color = TextPrimary,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Check your connection or switch region in Me.",
+                            color = TextSecondary,
+                            fontSize = 13.sp
+                        )
+                        Spacer(modifier = Modifier.height(14.dp))
+                        StreamPill(
+                            text = "Retry",
+                            onClick = { viewModel.refreshAllTabs(forceNetwork = true) },
+                            leading = Icons.Filled.Refresh
+                        )
+                    }
+                }
+            }
+        }
+
+        // ── OTT platform pills ───────────────────────────────────────────────
+        item(key = "ott_pills") {
+            Column(modifier = Modifier.padding(top = 6.dp)) {
+                StreamSectionHeader(
+                    title = "Explore by platform",
+                    subtitle = "Curated catalogues, opened in place"
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(TmdbOttService.allPlatforms, key = { it.id }) { platform ->
+                        StreamPill(
+                            text = platform.name,
+                            onClick = { selectedPlatform = platform }
+                        )
+                    }
+                }
+            }
+        }
+
+        // ── Continue watching ────────────────────────────────────────────────
+        if (continueWatching.isNotEmpty()) {
+            item(key = "continue_header") {
+                Spacer(modifier = Modifier.height(24.dp))
+                StreamSectionHeader(
+                    title = "Continue watching",
+                    subtitle = "Exact progress saved to the millisecond",
+                    actionLabel = "History",
+                    onAction = onOpenProfile
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+            item(key = "continue_row") {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(continueWatching, key = { it.id }) { entry ->
+                        ContinueWatchingCard(
+                            entry = entry,
+                            onClick = { openHistoryEntry(viewModel, entry) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // ── Regional trending row ────────────────────────────────────────────
+        val regional = if (categoryMovies.isNotEmpty()) categoryMovies else validSections.firstOrNull()?.items.orEmpty()
+        if (regional.isNotEmpty()) {
+            item(key = "regional_header") {
+                Spacer(modifier = Modifier.height(26.dp))
+                StreamSectionHeader(
+                    title = "Trending in $regionLabel",
+                    subtitle = "Fresh picks for this region",
+                    actionLabel = "Customize",
+                    onAction = onOpenManageCategories
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+            item(key = "regional_row") {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(regional, key = { "regional_${it.id}" }) { movie ->
+                        StreamPosterCard(
+                            movie = movie,
+                            width = 128.dp,
+                            onClick = { viewModel.selectSubject(movie) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // ── Category rows ────────────────────────────────────────────────────
+        itemsIndexed(validSections, key = { _, sec -> "section_${sec.title}_${sec.deepLink}" }) { _, section ->
+            Column(modifier = Modifier.padding(top = 26.dp)) {
+                StreamSectionHeader(
+                    title = section.title.ifBlank { "More to watch" },
+                    actionLabel = "See all",
+                    onAction = { selectedCollection = section to section.items.first() }
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(section.items.take(16), key = { "${section.title}_${it.id}" }) { movie ->
+                        StreamPosterCard(
+                            movie = movie,
+                            width = 128.dp,
+                            onClick = { viewModel.selectSubject(movie) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // ── Loading / empty tail ─────────────────────────────────────────────
+        if (validSections.isEmpty() && regional.isEmpty() && viewModel.isCategoryLoading) {
+            item(key = "loading_tail") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 48.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(color = accent, strokeWidth = 2.dp)
+                }
+            }
+        }
+
+        if (favorites.isNotEmpty()) {
+            item(key = "watchlist_header") {
+                Spacer(modifier = Modifier.height(26.dp))
+                StreamSectionHeader(
+                    title = "From your list",
+                    subtitle = "${favorites.size} saved title${if (favorites.size == 1) "" else "s"}",
+                    actionLabel = "See all",
+                    onAction = onOpenProfile
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+            item(key = "watchlist_row") {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(favorites, key = { "fav_${it.id}" }) { fav ->
+                        StreamPosterCard(
+                            movie = fav.asSubject(),
+                            width = 128.dp,
+                            onClick = { viewModel.selectSubject(fav.asSubject()) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    selectedCollection?.let { (sec, item) ->
+        val rawId = Regex("""[?&](?:id|opId|playlistId|rankingListId|categoryType)=([^&]+)""")
+            .find(item.deepLink)?.groupValues?.getOrNull(1)
+            ?: item.id.ifBlank { sec.rankingListId }
+        val kind = when {
+            item.deepLink.contains("ranking", true) || sec.cardShape == "RANKED" -> "RANKING"
+            item.deepLink.contains("playlist", true) -> "PLAYLIST"
+            item.deepLink.contains("/home/category", true) || item.deepLink.contains("categoryType=", true) -> "CATEGORY"
+            else -> "COLLECTION"
+        }
+        MovieBoxCollectionSheet(
+            id = rawId,
+            kind = kind,
+            title = item.name.ifBlank { sec.title },
+            fallbackBanner = item.backdrop ?: item.poster,
+            viewModel = viewModel,
+            onSelectSubject = {
+                selectedCollection = null
+                viewModel.selectSubject(it)
+            },
+            onDismiss = { selectedCollection = null }
+        )
+    }
+}
+
+/** Full-bleed hero carousel with edge-faded art and quick actions. */
+@Composable
+private fun HeroCarousel(
+    movies: List<MovieSubject>,
+    favoriteIds: Set<String>,
+    onPlay: (MovieSubject) -> Unit,
+    onToggleList: (MovieSubject) -> Unit
+) {
+    val accent = LocalStreamAccent.current.color
+    val pagerState = rememberPagerState(pageCount = { movies.size })
+    val context = LocalContext.current
+
+    LaunchedEffect(movies.size) {
+        if (movies.size > 1) {
+            while (true) {
+                delay(6500)
+                val next = (pagerState.currentPage + 1) % movies.size
+                pagerState.animateScrollToPage(next)
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(452.dp)
+    ) {
+        HorizontalPager(
+            state = pagerState,
+            modifier = Modifier.fillMaxSize()
+        ) { page ->
+            val hero = movies[page]
+            val saved = hero.id in favoriteIds || favoriteIds.any { it.endsWith(hero.id) }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable { onPlay(hero) }
+            ) {
+                val art = remember(hero.backdrop, hero.poster) {
+                    val source = hero.backdrop?.ifBlank { null } ?: hero.poster
+                    com.streamcore.app.util.ImageOptimizer.getOptimalUrl(source, 1080)
+                }
+                AsyncImage(
+                    model = coil.request.ImageRequest.Builder(context)
+                        .data(art)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = hero.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                // Edge fade: top vignette, side fades, deep obsidian bottom.
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                listOf(
-                                    Color.Black.copy(alpha = 0.08f),
-                                    OledBackground.copy(alpha = 0.55f),
-                                    OledBackground.copy(alpha = 0.98f),
-                                ),
-                            ),
-                        ),
+                                colors = listOf(
+                                    ObsidianBase.copy(alpha = 0.55f),
+                                    Color.Transparent,
+                                    Color.Transparent,
+                                    ObsidianBase.copy(alpha = 0.72f),
+                                    ObsidianBase
+                                )
+                            )
+                        )
                 )
                 Box(
                     modifier = Modifier
-                        .matchParentSize()
+                        .fillMaxSize()
                         .background(
                             Brush.horizontalGradient(
-                                listOf(OledBackground.copy(alpha = 0.8f), Color.Transparent),
-                            ),
-                        ),
+                                colors = listOf(
+                                    ObsidianBase.copy(alpha = 0.72f),
+                                    Color.Transparent,
+                                    Color.Transparent,
+                                    ObsidianBase.copy(alpha = 0.35f)
+                                )
+                            )
+                        )
                 )
-
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .padding(20.dp),
+                        .padding(start = 20.dp, end = 20.dp, bottom = 14.dp)
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TagPill(text = typeLabel(hero.type))
-                        hero.year?.let { year ->
-                            TagPill(text = year.toString(), color = TextSecondary)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (!hero.year.isNullOrBlank()) {
+                            Text(
+                                text = hero.year,
+                                color = TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                style = TabularNumbers
+                            )
                         }
-                        hero.rating?.let { rating ->
-                            TagPill(text = "★ ${"%.1f".format(rating)}", color = WarningAmber)
+                        if (!hero.rating.isNullOrBlank() && hero.rating != "0" && hero.rating != "0.0") {
+                            Text(
+                                text = "★ ${hero.rating}",
+                                color = accent,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                style = TabularNumbers
+                            )
+                        }
+                        if (hero.isTvShow) {
+                            StreamBadge(
+                                text = if (hero.totalSeasons > 1) "${hero.totalSeasons} SEASONS" else "SERIES",
+                                color = TextSecondary
+                            )
+                        }
+                        hero.genres.firstOrNull()?.takeIf { it.isNotBlank() }?.let { genre ->
+                            StreamBadge(text = genre.uppercase(), color = accent)
                         }
                     }
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = hero.title.ifBlank { "Untitled" },
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontWeight = FontWeight.Bold,
+                        text = hero.name,
                         color = TextPrimary,
+                        fontSize = 30.sp,
+                        fontWeight = FontWeight.Bold,
+                        lineHeight = 34.sp,
+                        letterSpacing = (-0.6).sp,
                         maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (hero.description.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = hero.description,
+                            color = TextSecondary,
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Button(
                             onClick = { onPlay(hero) },
-                            shape = RoundedCornerShape(50),
-                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = accent,
+                                contentColor = Color(0xFF101114)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 22.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("hero_play")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.PlayArrow,
+                                imageVector = Icons.Filled.PlayArrow,
                                 contentDescription = null,
-                                modifier = Modifier.size(20.dp),
+                                modifier = Modifier.size(20.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = "Play")
+                            Text("Play", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         }
-                        OutlinedButton(
-                            onClick = { onToggleBookmark(hero) },
-                            shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.26f)),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        Row(
+                            modifier = Modifier
+                                .height(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(ObsidianInteractive.copy(alpha = 0.85f))
+                                .border(1.dp, Hairline, RoundedCornerShape(12.dp))
+                                .clickable { onToggleList(hero) }
+                                .padding(horizontal = 18.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = if (heroBookmarked) Icons.Default.Check else Icons.Default.Add,
+                                imageVector = if (saved) Icons.Filled.Check else Icons.Filled.Add,
                                 contentDescription = null,
-                                modifier = Modifier.size(18.dp),
+                                tint = if (saved) accent else TextPrimary,
+                                modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = if (heroBookmarked) "In My List" else "My List")
+                            Text(
+                                text = if (saved) "In My List" else "My List",
+                                color = if (saved) accent else TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1
+                            )
                         }
                     }
                 }
             }
         }
 
-        if (items.size > 1) {
+        // Page dots — restrained, accent fills the active dot.
+        if (movies.size > 1) {
             Row(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
+                    .align(Alignment.TopEnd)
+                    .padding(top = 18.dp, end = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                items.indices.forEach { dotIndex ->
+                repeat(movies.size.coerceAtMost(8)) { index ->
+                    val active = pagerState.currentPage == index
                     Box(
                         modifier = Modifier
-                            .padding(horizontal = 3.dp)
-                            .size(width = if (dotIndex == currentIndex) 18.dp else 6.dp, height = 6.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(
-                                if (dotIndex == currentIndex) CyanHighlight else Color.White.copy(alpha = 0.2f),
-                            ),
+                            .size(width = if (active) 18.dp else 5.dp, height = 5.dp)
+                            .clip(CircleShape)
+                            .background(if (active) accent else Color.White.copy(alpha = 0.28f))
                     )
                 }
             }
@@ -421,128 +651,98 @@ private fun HeroBanner(
     }
 }
 
+/** Continue Watching card with a 16:9 still and exact progress bar. */
 @Composable
-private fun ContinueWatchingRow(
-    history: List<WatchHistoryEntity>,
-    onOpenDetails: (String, String) -> Unit,
+private fun ContinueWatchingCard(
+    entry: HistoryEntity,
+    onClick: () -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SectionTitle(title = "Continue Watching")
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(
-                items = history,
-                key = { "${it.addonId}|${it.url}|${it.season}|${it.episode}" },
-            ) { entry ->
-                Column(
-                    modifier = Modifier
-                        .width(220.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .clickable { onOpenDetails(entry.addonId, entry.url) },
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(124.dp),
-                    ) {
-                        PosterImage(
-                            url = entry.posterUrl,
-                            contentDescription = entry.title,
-                            modifier = Modifier.fillMaxSize(),
-                            cornerRadius = 16.dp,
-                        )
-                        Box(
-                            modifier = Modifier
-                                .matchParentSize()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)),
-                                    ),
-                                ),
-                        )
-                        TagPill(
-                            text = episodeLabel(entry.season, entry.episode),
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .padding(8.dp),
-                        )
-                        if (isWatched(entry)) {
-                            TagPill(
-                                text = "Watched",
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .padding(8.dp),
-                                color = SuccessGreen,
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = entry.title.ifBlank { "Untitled" },
-                        style = MaterialTheme.typography.titleMedium,
-                        color = TextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    ProgressBar(
-                        progress = if (isWatched(entry)) {
-                            1f
-                        } else {
-                            progressFraction(entry.positionMs, entry.durationMs)
-                        },
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SectionCarousel(
-    section: HomeSection,
-    onOpenDetails: (String, String) -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        SectionTitle(title = section.title.ifBlank { "More to watch" })
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(section.items) { item ->
-                MediaCard(
-                    item = item,
-                    onClick = { onOpenDetails(item.addonId, item.url) },
-                    modifier = Modifier.width(132.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun HomeErrorCard(
-    message: String,
-    onRetry: () -> Unit,
-) {
-    GlassCard(
-        modifier = Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(16.dp),
+    val accent = LocalStreamAccent.current.color
+    val progress = if (entry.totalTime > 0) entry.seeTime.toFloat() / entry.totalTime.toFloat() else 0f
+    Column(
+        modifier = Modifier
+            .width(232.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Could not load content",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = TextPrimary,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary,
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .clip(RoundedCornerShape(14.dp))
+                .background(ObsidianInteractive)
+                .border(1.dp, Hairline, RoundedCornerShape(14.dp))
+        ) {
+            AsyncImage(
+                model = entry.poster,
+                contentDescription = entry.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, ObsidianBase.copy(alpha = 0.72f))
+                        )
+                    )
+            )
+            if (entry.isTvShow) {
+                StreamBadge(
+                    text = "S${entry.season} · E${entry.episode}",
+                    color = accent,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
                 )
             }
-            TextButton(onClick = onRetry) {
-                Text(text = "Retry", color = CyanHighlight)
-            }
+            StreamProgressBar(
+                progress = progress,
+                color = accent,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 10.dp, vertical = 10.dp)
+            )
         }
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = entry.name,
+            color = TextPrimary,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = "${formatTime(entry.seeTime)} / ${formatTime(entry.totalTime)}",
+            color = TextTertiary,
+            fontSize = 11.sp,
+            style = TabularNumbers,
+            maxLines = 1
+        )
     }
 }
+
+private fun openHistoryEntry(viewModel: MovieViewModel, entry: HistoryEntity) {
+    val subject = MovieSubject(
+        id = entry.subjectId,
+        name = entry.name,
+        poster = entry.poster,
+        isTvShow = entry.isTvShow
+    )
+    viewModel.selectSubject(subject)
+    if (!entry.isTvShow) {
+        viewModel.selectMovieDirect()
+    }
+}
+
+private fun FavoriteEntity.asSubject(): MovieSubject = MovieSubject(
+    id = id,
+    name = name,
+    poster = poster,
+    isTvShow = isTvShow,
+    rating = rating,
+    year = year
+)

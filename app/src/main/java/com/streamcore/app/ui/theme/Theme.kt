@@ -1,140 +1,146 @@
 package com.streamcore.app.ui.theme
 
-import android.app.Activity
 import android.content.Context
-import android.content.ContextWrapper
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Shapes
-import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.core.view.WindowCompat
+import androidx.compose.ui.platform.LocalContext
 
-val OledBackground = Color(0xFF101117)
-val GlassSurface = Color(0xFF1D1E25)
-val GlassSurfaceElevated = Color(0xFF262835)
-val PrimaryAccent = Color(0xFFE9CC88)
-val PrimaryAccentDark = Color(0xFFF1C573)
-val CyanHighlight = Color(0xFF35EFFF)
-val CyanBadge = Color(0xFF21CAFF)
-val GoldRating = Color(0xFFFFD77A)
-val TextPrimary = Color(0xFFF4F5FA)
-val TextSecondary = Color(0xFF9EA3B5)
-val OutlineColor = Color(0xFF2C2C40)
-val SuccessGreen = Color(0xFF35D07F)
-val WarningAmber = Color(0xFFFFB74D)
-val ErrorRed = Color(0xFFFF5C7A)
+/**
+ * User-selectable accent themes. Each accent is a restrained, editorial color
+ * paired with the same obsidian surface system. No neon gradients.
+ */
+enum class AccentTheme(
+    val id: String,
+    val label: String,
+    val color: Color,
+    val onColor: Color = TextOnAccent
+) {
+    CINEMATIC_GOLD("gold", "Cinematic Gold", Color(0xFFD9B36C)),
+    OBSIDIAN_CRIMSON("crimson", "Obsidian Crimson", Color(0xFFD95863)),
+    NEON_EMERALD("emerald", "Neon Emerald", Color(0xFF3DBE8B)),
+    COBALT_BLUE("cobalt", "Cobalt Blue", Color(0xFF5A86F7));
 
-private val OledColorScheme = darkColorScheme(
-    primary = PrimaryAccent,
-    onPrimary = Color(0xFF101117),
-    primaryContainer = Color(0xFF3A3320),
-    onPrimaryContainer = Color(0xFFE4E2FF),
-    secondary = CyanHighlight,
-    onSecondary = Color(0xFF00252B),
-    secondaryContainer = Color(0xFF00363F),
-    onSecondaryContainer = Color(0xFFB8F4FF),
-    tertiary = Color(0xFFB39DFF),
-    onTertiary = Color(0xFF1E0B4B),
-    background = OledBackground,
-    onBackground = TextPrimary,
-    surface = GlassSurface,
-    onSurface = TextPrimary,
-    surfaceVariant = GlassSurfaceElevated,
-    onSurfaceVariant = TextSecondary,
-    outline = OutlineColor,
-    outlineVariant = OutlineColor.copy(alpha = 0.6f),
-    error = ErrorRed,
-    onError = Color.White,
-    scrim = Color.Black,
-)
+    companion object {
+        fun fromId(id: String?): AccentTheme = entries.firstOrNull { it.id == id } ?: CINEMATIC_GOLD
+    }
+}
 
-private val StreamCoreTypography = Typography(
-    headlineMedium = TextStyle(
-        fontWeight = FontWeight.Bold,
-        fontSize = 28.sp,
-        lineHeight = 34.sp,
-        letterSpacing = (-0.3).sp,
-    ),
-    titleLarge = TextStyle(
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 20.sp,
-        lineHeight = 26.sp,
-    ),
-    titleMedium = TextStyle(
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 16.sp,
-        lineHeight = 22.sp,
-    ),
-    bodyMedium = TextStyle(
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-    ),
-    bodySmall = TextStyle(
-        fontSize = 12.sp,
-        lineHeight = 17.sp,
-    ),
-    labelLarge = TextStyle(
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 14.sp,
-        lineHeight = 18.sp,
-    ),
-    labelMedium = TextStyle(
-        fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
-    ),
-    labelSmall = TextStyle(
-        fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
-        lineHeight = 14.sp,
-    ),
-)
+val LocalStreamAccent = staticCompositionLocalOf { AccentTheme.CINEMATIC_GOLD }
 
-private val StreamCoreShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(18.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(30.dp),
-)
+/**
+ * Lightweight persistent holder for the StreamCore accent theme.
+ * Screens read [LocalStreamAccent] so a change recolors the whole app at once.
+ */
+object StreamUiPrefs {
+    private const val PREFS = "streamcore_ui_prefs"
+    private const val KEY_ACCENT = "accent_theme"
 
-fun parseHexColor(hex: String, fallback: Color = Color.White): Color =
-    runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(fallback)
+    var accent by mutableStateOf<AccentTheme?>(null)
+        private set
 
-@Composable
-fun StreamCoreTheme(content: @Composable () -> Unit) {
-    val view = LocalView.current
-    if (!view.isInEditMode) {
-        SideEffect {
-            val window = view.context.findActivity()?.window ?: return@SideEffect
-            window.statusBarColor = android.graphics.Color.TRANSPARENT
-            window.navigationBarColor = android.graphics.Color.TRANSPARENT
-            WindowCompat.setDecorFitsSystemWindows(window, false)
-            val controller = WindowCompat.getInsetsController(window, view)
-            controller.isAppearanceLightStatusBars = false
-            controller.isAppearanceLightNavigationBars = false
-        }
+    fun load(context: Context): AccentTheme {
+        val ctx = context.applicationContext
+        val saved = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_ACCENT, AccentTheme.CINEMATIC_GOLD.id)
+        val theme = AccentTheme.fromId(saved)
+        accent = theme
+        return theme
     }
 
-    MaterialTheme(
-        colorScheme = OledColorScheme,
-        typography = StreamCoreTypography,
-        shapes = StreamCoreShapes,
-        content = content,
-    )
+    fun setAccent(context: Context, theme: AccentTheme) {
+        accent = theme
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit().putString(KEY_ACCENT, theme.id).apply()
+    }
 }
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
+private fun streamColorScheme(accent: AccentTheme) = darkColorScheme(
+    primary = accent.color,
+    onPrimary = accent.onColor,
+    primaryContainer = ObsidianInteractive,
+    onPrimaryContainer = accent.color,
+    secondary = ObsidianInteractive,
+    onSecondary = TextPrimary,
+    tertiary = TextSecondary,
+    onTertiary = ObsidianBase,
+    background = ObsidianBase,
+    onBackground = TextPrimary,
+    surface = ObsidianSurface,
+    onSurface = TextPrimary,
+    surfaceVariant = ObsidianInteractive,
+    onSurfaceVariant = TextSecondary,
+    surfaceContainer = ObsidianSurface,
+    surfaceContainerHigh = ObsidianInteractive,
+    surfaceContainerHighest = ObsidianInteractive,
+    outline = HairlineStrong,
+    outlineVariant = Hairline,
+    error = Color(0xFFE57373),
+    onError = Color(0xFF1A0909)
+)
+
+@Composable
+fun StreamCoreTheme(
+    content: @Composable () -> Unit
+) {
+    val context = LocalContext.current
+    val accent = StreamUiPrefs.accent ?: StreamUiPrefs.load(context)
+    val colorScheme = streamColorScheme(accent)
+
+    CompositionLocalProvider(LocalStreamAccent provides accent) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = Typography,
+            content = content
+        )
+    }
 }
+
+@Composable
+fun MyApplicationTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    dynamicColor: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    // StreamCore always uses the dark obsidian identity.
+    StreamCoreTheme(content = content)
+}
+
+// Kept for compatibility with code that references the old schemes.
+@Suppress("unused")
+private val DarkColorScheme = darkColorScheme(
+    primary = CinematicGold,
+    onPrimary = TextOnAccent,
+    secondary = ObsidianSurface,
+    onSecondary = TextPrimary,
+    background = ObsidianBase,
+    onBackground = TextPrimary,
+    surface = ObsidianSurface,
+    onSurface = TextPrimary,
+    tertiary = TextSecondary,
+    surfaceVariant = ObsidianInteractive,
+    onSurfaceVariant = TextSecondary
+)
+
+@Suppress("unused")
+private val LightColorScheme = lightColorScheme(
+    primary = CinematicGold,
+    onPrimary = TextOnAccent,
+    secondary = ObsidianSurface,
+    onSecondary = TextPrimary,
+    background = ObsidianBase,
+    onBackground = TextPrimary,
+    surface = ObsidianSurface,
+    onSurface = TextPrimary,
+    tertiary = TextSecondary,
+    surfaceVariant = ObsidianInteractive,
+    onSurfaceVariant = TextSecondary
+)
