@@ -126,6 +126,23 @@ class MovieViewModel(application: Application) : AndroidViewModel(application) {
     fun launchSupportAd(context: android.content.Context) = settingsViewModel.launchSupportAd(context)
     fun verifySupportAd(requiredSeconds: Int = 13): Pair<Boolean, Long> = settingsViewModel.verifySupportAd(requiredSeconds)
 
+    // Supabase Auth Delegations
+    val authEmail: String? get() = settingsViewModel.authEmail
+    val authDisplayName: String? get() = settingsViewModel.authDisplayName
+    val authUserId: String? get() = settingsViewModel.authUserId
+    val authIsSignedIn: Boolean get() = settingsViewModel.authIsSignedIn
+    val authIsRestoring: Boolean get() = settingsViewModel.authIsRestoring
+    val authBusy: Boolean get() = settingsViewModel.authBusy
+    val authError: String? get() = settingsViewModel.authError
+    val authNotice: String? get() = settingsViewModel.authNotice
+    val showAuthScreen: Boolean get() = settingsViewModel.showAuthScreen
+    fun openAuth() = settingsViewModel.openAuth()
+    fun closeAuth() = settingsViewModel.closeAuth()
+    fun clearAuthMessages() = settingsViewModel.clearAuthMessages()
+    suspend fun signIn(email: String, password: String): Boolean = settingsViewModel.signIn(email, password)
+    suspend fun signUp(email: String, password: String, name: String): Boolean = settingsViewModel.signUp(email, password, name)
+    fun signOut() = settingsViewModel.signOut()
+
     fun setDefaultStreamQualityPref(quality: String) = playerViewModel.setDefaultStreamQualityPref(quality)
     fun setDefaultDownloadQualityPref(quality: String) = downloadsViewModel.setDefaultDownloadQualityPref(quality)
     fun selectStreamByPreference(streamList: List<StreamItem>, preference: String): StreamItem? =

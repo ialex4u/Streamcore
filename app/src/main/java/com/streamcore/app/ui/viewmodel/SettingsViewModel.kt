@@ -14,8 +14,9 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.streamcore.app.AppConfig
+import com.streamcore.app.data.auth.SupabaseAuthManager
 import com.streamcore.app.data.preferences.PreferencesManager
-import com.streamcore.app.util.SecurityGuard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -82,6 +83,84 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     var updateDownloadProgress by mutableStateOf(0)
     var updateStatusMessage by mutableStateOf("")
 
+    // Supabase Auth State
+    val authEmail: String? get() = SupabaseAuthManager.email
+    val authDisplayName: String? get() = SupabaseAuthManager.displayName
+    val authUserId: String? get() = SupabaseAuthManager.userId
+    val authIsSignedIn: Boolean get() = SupabaseAuthManager.isSignedIn
+    val authIsRestoring: Boolean get() = SupabaseAuthManager.isRestoring
+    var authBusy by mutableStateOf(false)
+        private set
+    var authError by mutableStateOf<String?>(null)
+        private set
+    var authNotice by mutableStateOf<String?>(null)
+        private set
+    var showAuthScreen by mutableStateOf(false)
+        private set
+
+    init {
+        SupabaseAuthManager.init()
+        isPremiumUnlocked = prefs.isPremiumUnlocked()
+    }
+
+    fun openAuth() {
+        authError = null
+        authNotice = null
+        showAuthScreen = true
+    }
+
+    fun closeAuth() {
+        showAuthScreen = false
+    }
+
+    fun clearAuthMessages() {
+        authError = null
+        authNotice = null
+    }
+
+    suspend fun signIn(email: String, password: String): Boolean {
+        authBusy = true
+        authError = null
+        authNotice = null
+        val result = SupabaseAuthManager.signIn(email, password)
+        authBusy = false
+        if (result.ok) {
+            authNotice = result.message
+            showAuthScreen = false
+            return result.signedIn
+        }
+        authError = result.message
+        return false
+    }
+
+    suspend fun signUp(email: String, password: String, name: String): Boolean {
+        authBusy = true
+        authError = null
+        authNotice = null
+        val result = SupabaseAuthManager.signUp(email, password, name)
+        authBusy = false
+        if (result.ok) {
+            authNotice = result.message
+            if (result.signedIn) {
+                showAuthScreen = false
+                return true
+            }
+            return false
+        }
+        authError = result.message
+        return false
+    }
+
+    fun signOut() {
+        authError = null
+        authNotice = null
+        viewModelScope.launch {
+            authBusy = true
+            SupabaseAuthManager.signOut()
+            authBusy = false
+        }
+    }
+
     fun hasShownMxGeoWarning(): Boolean = prefs.mxGeoWarningShown
 
     fun markMxGeoWarningShown() {
@@ -109,30 +188,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun fetchRemoteAdConfig() {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val gatewayUrl = SecurityGuard.decrypt(
-                    "MikgPzVDX0QDC2VxZ21VHk1MULqhqO6anIyKjvL8pvTVz9/K1Cp+LyczU0gFBGEua2N9WV9FTYSk4fk="
-                )
-                val configUrl = Uri.parse(gatewayUrl).buildUpon().clearQuery().build().toString()
-                val client = OkHttpClient.Builder()
-                    .connectTimeout(8, TimeUnit.SECONDS)
-                    .readTimeout(8, TimeUnit.SECONDS)
-                    .build()
-                val req = Request.Builder()
-                    .url(configUrl)
-                    .header("Cache-Control", "no-cache")
-                    .build()
-                val body = client.newCall(req).execute().use { resp ->
-                    if (resp.isSuccessful) resp.body?.string() else null
-                } ?: return@launch
-                val enabled = JSONObject(body).optBoolean("adsEnabled", true)
-                withContext(Dispatchers.Main) {
-                    remoteAdsEnabled = enabled
-                    refreshPremiumUnlockStatus()
-                }
-            } catch (_: Exception) {}
-        }
+        remoteAdsEnabled = true
+        refreshPremiumUnlockStatus()
     }
 
     fun getRemainingUnlockTimeFormatted(): String = prefs.getRemainingUnlockTimeFormatted()
@@ -140,10 +197,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun launchSupportAd(context: Context) {
         lastSupportAdClickTime = System.currentTimeMillis()
         try {
-            val gatewayUrl = SecurityGuard.decrypt(
-                "MikgPzVDX0QDC2VxZ21VHk1MULqhqO6anIyKjvL8pvTVz9/K1Cp+LyczU0gFBGEua2N9WV9FTYSk4fk="
-            )
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(gatewayUrl)).apply {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(AppConfig.SPONSOR_DIRECT_LINK_URL)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(intent)
@@ -152,7 +206,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun verifySupportAd(requiredSeconds: Int = 13): Pair<Boolean, Long> {
+    fun verifySupportAd(requiredSeconds: Int = AppConfig.SUPPORT_SECONDS): Pair<Boolean, Long> {
         if (lastSupportAdClickTime <= 0L) return Pair(false, 0L)
         val elapsedSeconds = (System.currentTimeMillis() - lastSupportAdClickTime) / 1000L
         return if (elapsedSeconds >= requiredSeconds) {
@@ -199,99 +253,70 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun checkForUpdates(isManualCheck: Boolean = false, onComplete: ((Boolean, String) -> Unit)? = null) {
-        // StreamCore uses its own release channel; legacy remote update prompts are disabled.
-        onComplete?.invoke(false, "You are on the latest StreamCore build.")
-        return
         viewModelScope.launch(Dispatchers.IO) {
             if (isManualCheck) isCheckingUpdate = true
             try {
-                val endpoints = listOf(
-                    String(Base64.decode("aHR0cHM6Ly9jZG4uanNkZWxpdnIubmV0L2doL3NvbG8xMjM0NTY4OS9BbnlGaWxtQG1haW4vdmVyc2lvbi5qc29u", Base64.DEFAULT), Charsets.UTF_8).trim(),
-                    String(Base64.decode("aHR0cHM6Ly9yYXcuZ2l0aHVidXNlcmNvbnRlbnQuY29tL3NvbG8xMjM0NTY4OS9BbnlGaWxtL21haW4vdmVyc2lvbi5qc29u", Base64.DEFAULT), Charsets.UTF_8).trim()
-                )
-
                 val client = OkHttpClient.Builder()
                     .connectTimeout(10, TimeUnit.SECONDS)
                     .readTimeout(10, TimeUnit.SECONDS)
                     .build()
-
-                var bodyString: String? = null
-                for (targetUrl in endpoints) {
-                    try {
-                        val finalUrl = if (targetUrl.contains("jsdelivr")) "$targetUrl?t=${System.currentTimeMillis()}" else targetUrl
-                        val request = Request.Builder()
-                            .url(finalUrl)
-                            .header("User-Agent", "AnyFilmApp")
-                            .header("Cache-Control", "no-cache")
-                            .build()
-
-                        val response = client.newCall(request).execute()
-                        if (response.isSuccessful) {
-                            bodyString = response.body?.string()
-                            if (!bodyString.isNullOrBlank()) break
-                        }
-                    } catch (_: Exception) {}
+                val request = Request.Builder()
+                    .url(AppConfig.UPDATE_API_URL)
+                    .header("User-Agent", "StreamCoreApp")
+                    .header("Accept", "application/vnd.github+json")
+                    .header("Cache-Control", "no-cache")
+                    .build()
+                val bodyString = client.newCall(request).execute().use { response ->
+                    if (response.isSuccessful) response.body?.string() else null
+                }
+                if (bodyString.isNullOrBlank()) {
+                    withContext(Dispatchers.Main) {
+                        if (isManualCheck) onComplete?.invoke(false, "Unable to reach the StreamCore update server. Check your internet connection.")
+                    }
+                    return@launch
                 }
 
-                if (!bodyString.isNullOrBlank()) {
-                    val json = JSONObject(bodyString)
-                    val remoteVersionName = json.optString("versionName", "").trim()
-                    val remoteVersionCode = json.optInt("versionCode", 0)
-                    val forceUpdate = json.optBoolean("forceUpdate", false)
-                    val changelog = json.optString("changelog", "").trim()
-                    val downloadUrl = json.optString("downloadUrl", "").trim()
-
-                    val currentVersionCode = try {
-                        val pInfo = getApplication<Application>().packageManager.getPackageInfo(getApplication<Application>().packageName, 0)
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pInfo.longVersionCode.toInt() else pInfo.versionCode
-                    } catch (_: Exception) { 2 }
-
-                    val currentVersionName = try {
-                        getApplication<Application>().packageManager.getPackageInfo(getApplication<Application>().packageName, 0).versionName ?: "2.0"
-                    } catch (_: Exception) { "2.0" }
-
-                    val hasNewerVersion = (remoteVersionCode > currentVersionCode) || isVersionGreater(remoteVersionName, currentVersionName)
-
-                    if (hasNewerVersion && downloadUrl.isNotEmpty()) {
-                        @Suppress("DEPRECATION")
-                        val prefsManager = android.preference.PreferenceManager.getDefaultSharedPreferences(getApplication<Application>())
-                        val lastDismissedMillis = prefsManager.getLong("last_update_dismissed_timestamp", 0L)
-                        val fiveDaysMillis = 5L * 24 * 60 * 60 * 1000
-                        val isCooldownPassed = (System.currentTimeMillis() - lastDismissedMillis) >= fiveDaysMillis
-
-                        if (forceUpdate || isManualCheck || isCooldownPassed) {
-                            withContext(Dispatchers.Main) {
-                                availableUpdateInfo = AppUpdateInfo(
-                                    latestVersionName = remoteVersionName.ifEmpty { "v$remoteVersionCode" },
-                                    latestVersionCode = remoteVersionCode,
-                                    changelog = changelog,
-                                    downloadUrl = downloadUrl,
-                                    isForceUpdate = forceUpdate
-                                )
-                                onComplete?.invoke(true, "New update v$remoteVersionName available!")
-                            }
-                        } else {
-                            withContext(Dispatchers.Main) {
-                                if (isManualCheck) {
-                                    onComplete?.invoke(true, "New update v$remoteVersionName available!")
-                                }
-                            }
-                        }
-                    } else {
-                        withContext(Dispatchers.Main) {
-                            if (isManualCheck) {
-                                onComplete?.invoke(false, "You are using the latest version ($currentVersionName)")
-                            }
+                val json = JSONObject(bodyString)
+                val remoteTag = json.optString("tag_name", "").trim()
+                val remoteVersionName = remoteTag.removePrefix("v").removePrefix("V")
+                val changelog = json.optString("body", "").trim()
+                val releaseUrl = json.optString("html_url", "").trim().ifEmpty { AppConfig.RELEASES_URL }
+                var apkUrl = ""
+                val assets = json.optJSONArray("assets")
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val asset = assets.optJSONObject(i) ?: continue
+                        val assetName = asset.optString("name", "")
+                        if (assetName.endsWith(".apk", ignoreCase = true)) {
+                            apkUrl = asset.optString("browser_download_url", "").trim()
+                            if (apkUrl.isNotEmpty()) break
                         }
                     }
-                } else {
-                    withContext(Dispatchers.Main) {
-                        if (isManualCheck) onComplete?.invoke(false, "Unable to reach update server. Check your internet connection.")
+                }
+                val downloadUrl = apkUrl.ifEmpty { releaseUrl }
+
+                val currentVersionName = try {
+                    getApplication<Application>().packageManager
+                        .getPackageInfo(getApplication<Application>().packageName, 0).versionName ?: "1.0.0"
+                } catch (_: Exception) { "1.0.0" }
+
+                withContext(Dispatchers.Main) {
+                    if (remoteVersionName.isNotEmpty() && isVersionGreater(remoteVersionName, currentVersionName)) {
+                        availableUpdateInfo = AppUpdateInfo(
+                            latestVersionName = remoteVersionName,
+                            latestVersionCode = 0,
+                            changelog = changelog.ifBlank { "See the StreamCore release page for details." },
+                            downloadUrl = downloadUrl,
+                            isForceUpdate = false
+                        )
+                        if (isManualCheck) onComplete?.invoke(true, "New StreamCore update v$remoteVersionName available!")
+                    } else {
+                        if (isManualCheck) onComplete?.invoke(false, "You are using the latest StreamCore version ($currentVersionName)")
                     }
                 }
             } catch (_: Exception) {
                 withContext(Dispatchers.Main) {
-                    if (isManualCheck) onComplete?.invoke(false, "Unable to reach update server. Check your internet connection.")
+                    if (isManualCheck) onComplete?.invoke(false, "Unable to reach the StreamCore update server. Check your internet connection.")
                 }
             } finally {
                 withContext(Dispatchers.Main) {
@@ -330,7 +355,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
                 val request = Request.Builder()
                     .url(downloadUrl)
-                    .header("User-Agent", "AnyFilmApp")
+                    .header("User-Agent", "StreamCoreApp")
                     .build()
 
                 val response = client.newCall(request).execute()

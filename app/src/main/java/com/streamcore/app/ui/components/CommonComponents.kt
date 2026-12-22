@@ -336,21 +336,13 @@ fun SupportUnlockDialog(
                     .padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Dynamic meme image
-                val imageRes = when (dialogState) {
-                    SupportDialogState.INITIAL -> R.drawable.img_support_puss
-                    SupportDialogState.TOO_EARLY -> R.drawable.img_support_before
-                    SupportDialogState.SUCCESS -> R.drawable.img_support_after
-                }
-
+                // StreamCore logo
                 androidx.compose.foundation.Image(
-                    painter = androidx.compose.ui.res.painterResource(id = imageRes),
-                    contentDescription = "Support AnyFilm",
+                    painter = androidx.compose.ui.res.painterResource(id = R.drawable.ic_streamcore_logo),
+                    contentDescription = "Support StreamCore",
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(180.dp)
-                        .clip(RoundedCornerShape(14.dp)),
-                    contentScale = ContentScale.Crop
+                        .size(140.dp),
+                    contentScale = ContentScale.Fit
                 )
 
                 Spacer(modifier = Modifier.height(16.dp))
@@ -371,9 +363,9 @@ fun SupportUnlockDialog(
 
                 Text(
                     text = when (dialogState) {
-                        SupportDialogState.INITIAL -> "Support AnyFilm by staying on our sponsor's page for at least 13 seconds in your browser to unlock 12 hours of unlimited streaming & downloads!"
+                        SupportDialogState.INITIAL -> "Unlock Castle & AniFam — Support StreamCore by staying on our sponsor's page for at least 13 seconds in your browser to unlock 12 hours of unlimited streaming & downloads!"
                         SupportDialogState.TOO_EARLY -> "Please stay on the sponsor page for at least 13 seconds so our sponsor can verify your visit.\n(You only stayed for ${elapsedSeconds}s)"
-                        SupportDialogState.SUCCESS -> "12 Hours of unlimited Castle & AniFam access has been unlocked! Thank you for supporting AnyFilm ❤️"
+                        SupportDialogState.SUCCESS -> "12 Hours of unlimited Castle & AniFam access has been unlocked! Thank you for supporting StreamCore ❤️"
                     },
                     fontSize = 13.sp,
                     color = if (dialogState == SupportDialogState.TOO_EARLY) CinematicRed else TextSecondary,

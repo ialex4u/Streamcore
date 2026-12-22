@@ -13,9 +13,9 @@ import androidx.core.app.ActivityCompat
 import java.io.File
 
 /**
- * Shared download storage resolution + runtime permission helpers for AnyFilm.
+ * Shared download storage resolution + runtime permission helpers for StreamCore.
  *
- * Android 11+ refuses writes into the shared Movies/AnyFilm folder until the app holds
+ * Android 11+ refuses writes into the shared Movies/StreamCore folder until the app holds
  * All-files access (MANAGE_EXTERNAL_STORAGE). Android 6..10 need the legacy
  * WRITE_EXTERNAL_STORAGE runtime grant. Every directory is verified with a real
  * create probe because scoped storage can report exists()/canWrite() while still
@@ -25,7 +25,7 @@ object DownloadStorageAccess {
     const val APP_FOLDER = "StreamCore"
     const val REQUEST_WRITE_STORAGE = 102
 
-    /** Public Movies/AnyFilm folder only when writable; otherwise app-specific, then internal. */
+    /** Public Movies/StreamCore folder only when writable; otherwise app-specific, then internal. */
     fun directory(context: Context, storageMode: String): File {
         if (storageMode == "sdcard") {
             try {

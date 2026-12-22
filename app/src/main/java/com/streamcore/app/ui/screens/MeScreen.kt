@@ -1,5 +1,9 @@
 package com.streamcore.app.ui.screens
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,11 +28,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -66,6 +77,9 @@ import com.streamcore.app.ui.theme.TextPrimary
 import com.streamcore.app.ui.theme.TextSecondary
 import com.streamcore.app.ui.theme.TextTertiary
 import com.streamcore.app.ui.viewmodel.MovieViewModel
+import com.streamcore.app.util.AppNotificationHelper
+import com.streamcore.app.worker.RecommendationAndUpdateWorker
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -104,6 +118,17 @@ fun MeScreen(
     val accent = accentTheme.color
     val favorites by viewModel.favoritesList.collectAsState()
     val history by viewModel.historyList.collectAsState()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val authGold = Color(0xFFE5B94C)
+    val authObsidian = Color(0xFF08090C)
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            viewModel.setRecommendationNotificationsEnabled(true)
+            RecommendationAndUpdateWorker.enqueueImmediateCheck(context)
+        }
+    }
 
     val groupedHistory = remember(history) {
         history.sortedByDescending { it.timestamp }
@@ -132,6 +157,158 @@ fun MeScreen(
                     color = TextTertiary,
                     fontSize = 12.sp
                 )
+            }
+        }
+
+        // ── StreamCore account card ──────────────────────────────────────────
+        item {
+            StreamCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(authGold.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val initials = if (viewModel.authIsSignedIn) {
+                                (viewModel.authDisplayName ?: viewModel.authEmail ?: "SC")
+                                    .trim()
+                                    .take(2)
+                                    .uppercase()
+                            } else "SC"
+                            Text(
+                                text = initials,
+                                color = authGold,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (viewModel.authIsSignedIn) {
+                                    viewModel.authDisplayName ?: "StreamCore member"
+                                } else "Guest",
+                                color = TextPrimary,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = if (viewModel.authIsSignedIn) {
+                                    viewModel.authEmail ?: ""
+                                } else "Sign in with your StreamCore account",
+                                color = TextTertiary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (viewModel.authIsSignedIn) {
+                            OutlinedButton(
+                                onClick = { viewModel.signOut() },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                modifier = Modifier.height(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Logout,
+                                    contentDescription = null,
+                                    tint = authGold,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Sign out", color = TextPrimary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    if (!viewModel.authIsSignedIn) {
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Button(
+                            onClick = { viewModel.openAuth() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = authGold,
+                                contentColor = authObsidian
+                            )
+                        ) {
+                            Text("Sign In / Sign Up", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    val authError = viewModel.authError
+                    if (!viewModel.authIsSignedIn && authError != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(text = authError, color = Color(0xFFE5484D), fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+
+        // ── Release alerts toggle ─────────────────────────────────────────────
+        item {
+            Spacer(modifier = Modifier.height(18.dp))
+            Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+                StreamCard(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Notifications,
+                            contentDescription = null,
+                            tint = authGold,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "New release alerts",
+                                color = TextPrimary,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "StreamCore alerts for new movies & series",
+                                color = TextTertiary,
+                                fontSize = 11.sp
+                            )
+                        }
+                        Switch(
+                            checked = viewModel.notificationsRecommendationsEnabled,
+                            onCheckedChange = { checked ->
+                                if (checked) {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        !AppNotificationHelper.hasNotificationPermission(context)
+                                    ) {
+                                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        viewModel.setRecommendationNotificationsEnabled(true)
+                                        RecommendationAndUpdateWorker.enqueueImmediateCheck(context)
+                                    }
+                                } else {
+                                    viewModel.setRecommendationNotificationsEnabled(false)
+                                }
+                            },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = authObsidian,
+                                checkedTrackColor = authGold,
+                                uncheckedThumbColor = TextSecondary,
+                                uncheckedTrackColor = ObsidianInteractive
+                            )
+                        )
+                    }
+                }
             }
         }
 

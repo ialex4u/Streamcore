@@ -3343,7 +3343,7 @@ fun PlayerScreen(viewModel: MovieViewModel) {
                                         type = "text/plain"
                                         putExtra(
                                             Intent.EXTRA_TEXT,
-                                            "Watching ${subject.name} on AnyFilm\nDownload AnyFilm: https://anyfilm.pages.dev/"
+                                            "Watching ${subject.name} on StreamCore\nDownload StreamCore: https://github.com/ialex4u/Streamcore/releases"
                                         )
                                     }
                                     context.startActivity(Intent.createChooser(send, "Share"))

@@ -40,7 +40,7 @@ interface HttpFetcher {
 class HttpResponse(
     val code: Int,
     val headers: Map<String, String>,
-    /** Full body bytes; for the segment sizes AnyFilm deals with this is fine. */
+    /** Full body bytes; for the segment sizes StreamCore deals with this is fine. */
     val body: ByteArray?
 ) {
     /** Case-insensitive header lookup (HTTP/2 servers return lowercase header names). */

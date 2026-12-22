@@ -32,14 +32,14 @@ import com.streamcore.app.music.MusicPlayerController
 val SpotifyGreen = Color(0xFF1DB954)
 val MusicSurfaceDark = Color(0xFF121212)
 val MusicCardDark = Color(0xFF1E1E24)
-const val ANYFILM_DOWNLOAD_URL = "https://anyfilm.pages.dev/"
+const val STREAMCORE_DOWNLOAD_URL = "https://github.com/ialex4u/Streamcore/releases"
 
 fun shareMusicTrack(context: android.content.Context, track: MusicTrack) {
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(
             Intent.EXTRA_TEXT,
-            "Listening to ${track.title} by ${track.artist} on AnyFilm\nDownload AnyFilm: $ANYFILM_DOWNLOAD_URL"
+            "Listening to ${track.title} by ${track.artist} on StreamCore\nDownload StreamCore: $STREAMCORE_DOWNLOAD_URL"
         )
     }
     context.startActivity(Intent.createChooser(send, "Share track"))

@@ -94,7 +94,7 @@ object KaraMoeNetworkClient {
         try {
             val req = Request.Builder()
                 .url("$BASE_URL/api/karas/$kid")
-                .header("User-Agent", "AnyFilm/4.8")
+                .header("User-Agent", "StreamCore/4.8")
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@withContext null
@@ -118,7 +118,7 @@ object KaraMoeNetworkClient {
                 .build()
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "AnyFilm/4.8")
+                .header("User-Agent", "StreamCore/4.8")
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@withContext emptyList()

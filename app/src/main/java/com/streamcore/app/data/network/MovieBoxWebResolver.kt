@@ -7,7 +7,7 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 
 /**
- * MovieBox public web playback contract, ported from the working AnyFilm_Fix implementation
+ * MovieBox public web playback contract, ported from the working StreamCore implementation
  * (`core/src/moviebox.rs`).
  *
  * The Android mobile API (`/wefeed-mobile-bff/subject-api/play-info/v2`) now returns only a

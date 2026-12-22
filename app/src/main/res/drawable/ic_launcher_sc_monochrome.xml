@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- White StreamCore SC monogram for themed icons -->
+    <path
+        android:pathData="M46.9,45 C44.7,42.2 38.3,42.4 38.3,47.5 C38.3,53.6 47.9,53 47.9,59.8 C47.9,65.4 40.7,65.7 38.3,62.6"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="4.8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M67.6,47 A11.4,11.4 0 1 0 67.6,63"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="4.8"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M50.8,68.6 L56.4,71.1 L50.8,73.6 Z"
+        android:fillColor="#FFFFFFFF" />
+</vector>

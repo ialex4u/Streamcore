@@ -1,4 +1,4 @@
-# ProGuard / R8 Rules for AnyFilm
+# ProGuard / R8 Rules for StreamCore
 
 # Preserve line numbers and source files for clean crash logs
 -keepattributes SourceFile,LineNumberTable
@@ -55,3 +55,25 @@
 
 # Protect SecurityGuard from being stripped
 -keep class com.streamcore.app.util.SecurityGuard { *; }
+
+# 12. Supabase Auth (supabase-kt) & Ktor client
+-keep class io.github.jan.supabase.** { *; }
+-keep class io.ktor.** { *; }
+-dontwarn io.ktor.**
+-dontwarn io.github.jan.supabase.**
+-dontwarn org.slf4j.**
+-keep class kotlinx.serialization.** { *; }
+-keepclassmembers class kotlinx.serialization.json.** {
+    *** Companion;
+}
+-keepclasseswithmembers class kotlinx.serialization.json.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class io.github.jan.supabase.**$$serializer { *; }
+-keepclassmembers class io.github.jan.supabase.** {
+    *** Companion;
+}
+-keepclasseswithmembers class io.github.jan.supabase.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keepattributes *Annotation*, InnerClasses, Signature, Exceptions

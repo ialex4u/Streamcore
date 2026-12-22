@@ -160,7 +160,7 @@ fun SplashScreen(
         ) {
             // Standalone App Logo sitting cleanly on dark background
             androidx.compose.foundation.Image(
-                painter = painterResource(id = R.drawable.ic_popup_logo),
+                painter = painterResource(id = R.drawable.ic_streamcore_logo),
                 contentDescription = "StreamCore Logo",
                 modifier = Modifier.size(110.dp)
             )
@@ -398,138 +398,6 @@ fun LockoutScreen(viewModel: MovieViewModel) {
 }
 
 @Composable
-fun TelegramJoinDialog(
-    onDismiss: () -> Unit,
-    telegramUrl: String = "https://t.me/AnyFilmOfficial"
-) {
-    val context = LocalContext.current
-
-    androidx.compose.ui.window.Dialog(
-        onDismissRequest = onDismiss,
-        properties = androidx.compose.ui.window.DialogProperties(
-            dismissOnBackPress = true,
-            dismissOnClickOutside = true,
-            usePlatformDefaultWidth = false
-        )
-    ) {
-        Card(
-            modifier = Modifier
-                .fillMaxWidth(0.86f)
-                .wrapContentHeight(),
-            shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF1C1D22)),
-            elevation = CardDefaults.cardElevation(defaultElevation = 12.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 28.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                // App Logo sitting cleanly on dark background
-                Image(
-                    painter = painterResource(id = R.drawable.ic_popup_logo),
-                    contentDescription = "StreamCore Logo",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(76.dp)
-                )
-
-                Spacer(modifier = Modifier.height(18.dp))
-
-                // Title
-                Text(
-                    text = buildAnnotatedString {
-                        append("Join the Any")
-                        withStyle(SpanStyle(color = Color(0xFFFF2A6D))) {
-                            append("Film")
-                        }
-                        append(" Family")
-                    },
-                    color = Color.White,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center
-                )
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                // Subtitle / Description
-                Text(
-                    text = "Be a special member of our Telegram family \u2014 get early access, request titles, and hear about new features first.",
-                    color = Color(0xFFA6A6B0),
-                    fontSize = 13.5.sp,
-                    lineHeight = 19.sp,
-                    textAlign = TextAlign.Center
-                )
-
-                Spacer(modifier = Modifier.height(24.dp))
-
-                // Action Button: Join Telegram
-                Button(
-                    onClick = {
-                        try {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(telegramUrl))
-                            context.startActivity(intent)
-                        } catch (e: Exception) {
-                            Toast.makeText(context, "Could not open Telegram: ${e.message}", Toast.LENGTH_SHORT).show()
-                        }
-                        onDismiss()
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .background(
-                            brush = androidx.compose.ui.graphics.Brush.horizontalGradient(
-                                colors = listOf(Color(0xFF7C3AED), Color(0xFFE130CF))
-                            ),
-                            shape = RoundedCornerShape(12.dp)
-                        ),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
-                    contentPadding = PaddingValues()
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Send,
-                            contentDescription = "Telegram",
-                            tint = Color.White,
-                            modifier = Modifier
-                                .size(18.dp)
-                                .rotate(-25f)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Join Telegram",
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // Dismiss: Maybe later
-                TextButton(
-                    onClick = onDismiss
-                ) {
-                    Text(
-                        text = "Maybe later",
-                        color = Color(0xFF92929D),
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
 fun ForceUpdateFullScreen(
     updateInfo: com.streamcore.app.ui.viewmodel.AppUpdateInfo,
     isDownloading: Boolean,
@@ -552,8 +420,8 @@ fun ForceUpdateFullScreen(
         ) {
             // Standalone App Logo sitting cleanly on dark background
             Image(
-                painter = painterResource(id = R.drawable.ic_popup_logo),
-                contentDescription = "AnyFilm",
+                painter = painterResource(id = R.drawable.ic_streamcore_logo),
+                contentDescription = "StreamCore",
                 modifier = Modifier.size(100.dp)
             )
 
@@ -655,7 +523,7 @@ fun ForceUpdateFullScreen(
                         try {
                             val intent = android.content.Intent(
                                 android.content.Intent.ACTION_VIEW,
-                                android.net.Uri.parse("https://anyfilm.pages.dev/")
+                                android.net.Uri.parse(com.streamcore.app.AppConfig.RELEASES_URL)
                             ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
                             updateSiteContext.startActivity(intent)
                         } catch (_: Exception) {}
@@ -858,7 +726,7 @@ fun AppUpdateDialog(
                             try {
                                 val intent = android.content.Intent(
                                     android.content.Intent.ACTION_VIEW,
-                                    android.net.Uri.parse("https://anyfilm.pages.dev/")
+                                    android.net.Uri.parse(com.streamcore.app.AppConfig.RELEASES_URL)
                                 ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
                                 updateSiteContext.startActivity(intent)
                             } catch (_: Exception) {}
@@ -908,11 +776,7 @@ fun MainContent(viewModel: MovieViewModel) {
     var forceUpdateAllowDownloadsOnly by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
-    val prefs = remember(context) { context.getSharedPreferences("app_settings_prefs", android.content.Context.MODE_PRIVATE) }
-    val lastShownMillis = remember { prefs.getLong("last_telegram_prompt_timestamp", 0L) }
-    val cooldownPeriodMillis = 168L * 60 * 60 * 1000 // 168 hours (7 days)
-    val shouldPromptTelegram = remember { (System.currentTimeMillis() - lastShownMillis) >= cooldownPeriodMillis }
-    var showTelegramDialog by rememberSaveable { mutableStateOf(false) }
+    var authGateDismissed by rememberSaveable { mutableStateOf(false) }
     var lastBackPressTime by remember { mutableStateOf(0L) }
 
     // Back navigation across tabs
@@ -1111,14 +975,20 @@ fun MainContent(viewModel: MovieViewModel) {
             }
         }
 
-        // Telegram Channel Welcome Popup on App Open (168-hour cooldown)
-        if (showTelegramDialog && viewModel.playInfo == null && updateInfo == null) {
-            TelegramJoinDialog(
-                onDismiss = {
-                    prefs.edit().putLong("last_telegram_prompt_timestamp", System.currentTimeMillis()).apply()
-                    showTelegramDialog = false
-                },
-                telegramUrl = "https://t.me/AnyFilmOfficial"
+        // StreamCore Sign In / Sign Up flow (Me tab and optional on launch with guest skip)
+        val showLaunchGate = !authGateDismissed &&
+            !viewModel.authIsRestoring &&
+            !viewModel.authIsSignedIn &&
+            viewModel.playInfo == null &&
+            viewModel.selectedSubject == null
+        if (viewModel.showAuthScreen || showLaunchGate) {
+            AuthScreen(
+                viewModel = viewModel,
+                isLaunchGate = showLaunchGate && !viewModel.showAuthScreen,
+                onClose = {
+                    authGateDismissed = true
+                    viewModel.closeAuth()
+                }
             )
         }
     }

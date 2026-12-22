@@ -11,7 +11,7 @@ import java.io.RandomAccessFile
  *
  * Written atomically (write `.idx.tmp`, fsync, rename to `.idx`) after EVERY completed
  * segment, so a crash never leaves the checkpoint ahead of what is actually on disk.
- * Ported from AnyFilm_Fix's HlsCheckpoint mechanism (recover/validate) with a JSON payload.
+ * Ported from StreamCore's HlsCheckpoint mechanism (recover/validate) with a JSON payload.
  */
 object HlsCheckpointStore {
     const val EXTENSION = ".idx"
@@ -84,7 +84,7 @@ object HlsCheckpointStore {
 
     /**
      * Guard against partial tail writes: truncate the part file to exactly the committed
-     * byte count. Mirrors AnyFilm_Fix HlsCheckpoint.recover().
+     * byte count. Mirrors StreamCore HlsCheckpoint.recover().
      */
     fun truncatePartToCommitted(partFile: File, committedBytes: Long) {
         if (!partFile.exists()) return

@@ -39,16 +39,19 @@ class RecommendationAndUpdateWorker(
 
     companion object {
         private const val TAG = "RecUpdateWorker"
-        private const val LEGACY_UNIQUE_WORK_NAME = "anyfilm_periodic_notif_check"
-        private const val UNIQUE_WORK_NAME = "anyfilm_periodic_notif_check_v3"
-        private const val IMMEDIATE_WORK_NAME = "anyfilm_immediate_notif_check"
+        private const val LEGACY_UNIQUE_WORK_NAME = "streamcore_periodic_notif_check"
+        private const val LEGACY_UNIQUE_WORK_NAME_V2 = "streamcore_periodic_notif_check_v2"
+        private const val LEGACY_UNIQUE_WORK_NAME_V3 = "streamcore_periodic_notif_check_v3"
+        private const val UNIQUE_WORK_NAME = "streamcore_periodic_notif_check"
+        private const val IMMEDIATE_WORK_NAME = "streamcore_immediate_notif_check"
         private const val REC_COOLDOWN_MS = 2L * 60 * 60 * 1000 // every 2 hours (like MovieBox pushGap)
         private const val REC_JITTER_GRACE_MS = 10L * 60 * 1000 // tolerate WorkManager early execution
 
         fun schedule(context: Context, @Suppress("UNUSED_PARAMETER") history: List<HistoryEntity> = emptyList()) {
             val wm = WorkManager.getInstance(context)
             wm.cancelUniqueWork(LEGACY_UNIQUE_WORK_NAME)
-            wm.cancelUniqueWork("anyfilm_periodic_notif_check_v2")
+            wm.cancelUniqueWork(LEGACY_UNIQUE_WORK_NAME_V2)
+            wm.cancelUniqueWork(LEGACY_UNIQUE_WORK_NAME_V3)
 
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(NetworkType.CONNECTED)
@@ -126,58 +129,50 @@ class RecommendationAndUpdateWorker(
 
     private fun checkAndNotifyAppUpdate(prefs: PreferencesManager) {
         try {
-            val endpoints = listOf(
-                String(Base64.decode("aHR0cHM6Ly9jZG4uanNkZWxpdnIubmV0L2doL3NvbG8xMjM0NTY4OS9BbnlGaWxtQG1haW4vdmVyc2lvbi5qc29u", Base64.DEFAULT), Charsets.UTF_8).trim(),
-                String(Base64.decode("aHR0cHM6Ly9yYXcuZ2l0aHVidXNlcmNvbnRlbnQuY29tL3NvbG8xMjM0NTY4OS9BbnlGaWxtL21haW4vdmVyc2lvbi5qc29u", Base64.DEFAULT), Charsets.UTF_8).trim()
-            )
             val client = OkHttpClient.Builder()
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(10, TimeUnit.SECONDS)
                 .build()
-
+            val req = Request.Builder()
+                .url(com.streamcore.app.AppConfig.UPDATE_API_URL)
+                .header("User-Agent", "StreamCoreApp")
+                .header("Accept", "application/vnd.github+json")
+                .header("Cache-Control", "no-cache")
+                .build()
             var bodyString: String? = null
-            for (url in endpoints) {
-                try {
-                    val finalUrl = if (url.contains("jsdelivr")) "$url?t=${System.currentTimeMillis()}" else url
-                    val req = Request.Builder()
-                        .url(finalUrl)
-                        .header("User-Agent", "AnyFilmApp")
-                        .header("Cache-Control", "no-cache")
-                        .build()
-                    client.newCall(req).execute().use { resp ->
-                        if (resp.isSuccessful) {
-                            bodyString = resp.body?.string()
-                        }
-                    }
-                    if (!bodyString.isNullOrBlank()) break
-                } catch (_: Exception) {}
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    bodyString = resp.body?.string()
+                }
             }
-
             if (bodyString.isNullOrBlank()) return
+
             val json = JSONObject(bodyString!!)
-            val remoteVersionName = json.optString("versionName", "").trim()
-            val remoteVersionCode = json.optInt("versionCode", 0)
-            val changelog = json.optString("changelog", "").trim()
-            val downloadUrl = json.optString("downloadUrl", "").trim()
+            val remoteTag = json.optString("tag_name", "").trim()
+            val remoteVersionName = remoteTag.removePrefix("v").removePrefix("V")
+            if (remoteVersionName.isEmpty()) return
+            val changelog = json.optString("body", "").trim()
+                .ifBlank { "Tap to open the latest StreamCore release." }
 
             val pInfo = applicationContext.packageManager.getPackageInfo(applicationContext.packageName, 0)
-            val currentVersionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                pInfo.longVersionCode.toInt()
-            } else {
-                @Suppress("DEPRECATION")
-                pInfo.versionCode
+            val currentVersionName = pInfo.versionName ?: "1.0.0"
+            val remoteParts = remoteVersionName.split(".").mapNotNull { it.filter { c -> c.isDigit() }.toIntOrNull() }
+            val localParts = currentVersionName.split(".").mapNotNull { it.filter { c -> c.isDigit() }.toIntOrNull() }
+            var isNewer = false
+            for (i in 0 until maxOf(remoteParts.size, localParts.size)) {
+                val r = remoteParts.getOrElse(i) { 0 }
+                val l = localParts.getOrElse(i) { 0 }
+                if (r > l) { isNewer = true; break }
+                if (r < l) break
             }
-
-            if (remoteVersionCode > currentVersionCode &&
-                downloadUrl.isNotEmpty() &&
-                remoteVersionCode > prefs.lastNotifiedUpdateVersionCode
-            ) {
+            val versionKey = remoteVersionName.hashCode()
+            if (isNewer && versionKey != prefs.lastNotifiedUpdateVersionCode) {
                 AppNotificationHelper.showAppUpdateNotification(
                     context = applicationContext,
-                    versionName = remoteVersionName.ifBlank { remoteVersionCode.toString() },
+                    versionName = remoteVersionName,
                     changelog = changelog
                 )
-                prefs.lastNotifiedUpdateVersionCode = remoteVersionCode
+                prefs.lastNotifiedUpdateVersionCode = versionKey
             }
         } catch (e: Exception) {
             Log.w(TAG, "Background update check failed: ${e.message}")

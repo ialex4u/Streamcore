@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -21,8 +22,8 @@ import java.util.concurrent.TimeUnit
 
 object AppNotificationHelper {
 
-    const val CHANNEL_UPDATES = "anyfilm_updates"
-    const val CHANNEL_RECOMMENDATIONS = "anyfilm_recommendations"
+    const val CHANNEL_UPDATES = "streamcore_updates"
+    const val CHANNEL_RECOMMENDATIONS = "streamcore_new_releases"
 
     const val EXTRA_OPEN_UPDATE = "extra_open_update"
     const val EXTRA_SUBJECT_ID = "extra_subject_id"
@@ -34,6 +35,7 @@ object AppNotificationHelper {
     private const val WELCOME_NOTIFICATION_ID = 9100
     private const val UPDATE_NOTIFICATION_ID = 9101
     private const val RECOMMENDATION_NOTIFICATION_ID = 9102
+    private val STREAMCORE_GOLD = 0xFFE5B94C.toInt()
 
     private val imageClient by lazy {
         OkHttpClient.Builder()
@@ -48,7 +50,7 @@ object AppNotificationHelper {
 
         val updateChannel = NotificationChannel(
             CHANNEL_UPDATES,
-            "App Updates",
+            "StreamCore App Updates",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
             description = "Notifications when a new StreamCore version is available"
@@ -58,10 +60,10 @@ object AppNotificationHelper {
 
         val recChannel = NotificationChannel(
             CHANNEL_RECOMMENDATIONS,
-            "New Movies, Anime & Shows",
+            "StreamCore New Releases",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "Personalized alerts for new releases matching your watch history"
+            description = "StreamCore alerts for new and trending movies and series"
             enableLights(true)
             enableVibration(true)
         }
@@ -76,6 +78,20 @@ object AppNotificationHelper {
             context,
             Manifest.permission.POST_NOTIFICATIONS
         ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun streamCoreLogoBitmap(context: Context): Bitmap? {
+        return try {
+            val drawable = ContextCompat.getDrawable(context, R.drawable.ic_streamcore_logo) ?: return null
+            val size = 192
+            val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            drawable.setBounds(0, 0, size, size)
+            drawable.draw(canvas)
+            bitmap
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun showWelcomeNotification(context: Context) {
@@ -93,13 +109,15 @@ object AppNotificationHelper {
         )
 
         val builder = NotificationCompat.Builder(context, CHANNEL_RECOMMENDATIONS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification_sc)
+            .setColor(STREAMCORE_GOLD)
             .setContentTitle("Welcome to StreamCore!")
             .setContentText("Stream movies, anime, series & live TV for free — tap to start watching.")
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
+        streamCoreLogoBitmap(context)?.let { builder.setLargeIcon(it) }
 
         NotificationManagerCompat.from(context).notify(WELCOME_NOTIFICATION_ID, builder.build())
     }
@@ -128,10 +146,11 @@ object AppNotificationHelper {
             .lineSequence()
             .map { it.trim() }
             .firstOrNull { it.isNotEmpty() }
-            ?: "Tap to download and install the latest version."
+            ?: "Tap to open the latest StreamCore release."
 
         val builder = NotificationCompat.Builder(context, CHANNEL_UPDATES)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification_sc)
+            .setColor(STREAMCORE_GOLD)
             .setContentTitle("StreamCore v$versionName Update Available")
             .setContentText(summary)
             .setStyle(
@@ -142,6 +161,7 @@ object AppNotificationHelper {
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
+        streamCoreLogoBitmap(context)?.let { builder.setLargeIcon(it) }
 
         NotificationManagerCompat.from(context).notify(UPDATE_NOTIFICATION_ID, builder.build())
     }
@@ -175,30 +195,34 @@ object AppNotificationHelper {
         )
 
         val posterBitmap = fetchPosterBitmap(posterUrl)
+        val largeBitmap = posterBitmap ?: streamCoreLogoBitmap(context)
         val typeLabel = if (isTvShow) "Series / Anime" else "Movie"
 
         val builder = NotificationCompat.Builder(context, CHANNEL_RECOMMENDATIONS)
-            .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("Now Available: $title")
+            .setSmallIcon(R.drawable.ic_notification_sc)
+            .setColor(STREAMCORE_GOLD)
+            .setContentTitle("StreamCore New Release: $title")
             .setContentText(subtitle.ifBlank { "New $typeLabel matching your taste — tap to watch" })
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
 
+        if (largeBitmap != null) {
+            builder.setLargeIcon(largeBitmap)
+        }
+
         if (posterBitmap != null) {
-            builder
-                .setLargeIcon(posterBitmap)
-                .setStyle(
-                    NotificationCompat.BigPictureStyle()
-                        .bigPicture(posterBitmap)
-                        .bigLargeIcon(null as Bitmap?)
-                        .setSummaryText(subtitle.ifBlank { "Available now • Tap to watch" })
-                )
+            builder.setStyle(
+                NotificationCompat.BigPictureStyle()
+                    .bigPicture(posterBitmap)
+                    .bigLargeIcon(null as Bitmap?)
+                    .setSummaryText(subtitle.ifBlank { "Available now on StreamCore • Tap to watch" })
+            )
         } else {
             builder.setStyle(
                 NotificationCompat.BigTextStyle()
-                    .bigText(subtitle.ifBlank { "New $typeLabel matching your taste is now available to stream." })
+                    .bigText(subtitle.ifBlank { "New $typeLabel matching your taste is now available to stream on StreamCore." })
             )
         }
 

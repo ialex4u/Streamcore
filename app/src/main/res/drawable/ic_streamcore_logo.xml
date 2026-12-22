@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Obsidian disc -->
+    <path
+        android:pathData="M54,4 a50,50 0 1 0 0.01,0"
+        android:fillColor="#08090C" />
+    <!-- Thin gold outer halo -->
+    <path
+        android:pathData="M54,9 a45,45 0 1 0 0.01,0"
+        android:strokeColor="#66E5B94C"
+        android:strokeWidth="1.6"
+        android:fillColor="#00000000" />
+    <!-- Metallic gold ring -->
+    <path
+        android:pathData="M54,22 a32,32 0 1 0 0.01,0"
+        android:strokeColor="#E5B94C"
+        android:strokeWidth="2.4"
+        android:fillColor="#00000000" />
+    <!-- SC monogram -->
+    <path
+        android:pathData="M46.2,44.2 C44,41.4 37.6,41.6 37.6,46.7 C37.6,52.8 47.2,52.2 47.2,59 C47.2,64.6 40,64.9 37.6,61.8"
+        android:strokeColor="#E5B94C"
+        android:strokeWidth="4.6"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:fillColor="#00000000" />
+    <path
+        android:pathData="M66.6,46.2 A11,11 0 1 0 66.6,61.8"
+        android:strokeColor="#E5B94C"
+        android:strokeWidth="4.6"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <!-- Play prism accent -->
+    <path
+        android:pathData="M52.2,68.4 L57.6,70.8 L52.2,73.2 Z"
+        android:fillColor="#E5B94C" />
+</vector>

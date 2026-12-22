@@ -1,8 +1,8 @@
 package com.streamcore.app.download
 
 /**
- * Resume validation for direct MP4 transfers, ported from AnyFilm_Fix's DirectFileTransfer
- * (simplified for AnyFilm's single-range use case).
+ * Resume validation for direct MP4 transfers, ported from StreamCore's DirectFileTransfer
+ * (simplified for StreamCore's single-range use case).
  *
  * The validator inspects a ranged (206) response against the state stored in the checkpoint
  * sidecar and decides whether the resume is safe to continue.
