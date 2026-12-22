@@ -1,43 +1,118 @@
 # StreamCore
 
-StreamCore is an open-source Android streaming player built with Kotlin and Jetpack Compose.
-It runs community JavaScript add-ons, plays HLS, DASH, and direct MP4 links through Media3
-ExoPlayer, tracks watch progress, and saves direct MP4 files for offline viewing.
+StreamCore is an Android streaming app built with Kotlin and Jetpack Compose.
+It runs on an AnyFilm-based engine and plays movies, series, anime, live TV, and
+music through Media3 ExoPlayer. It supports Google Cast, offline downloads,
+watch history, bookmarks, and new-release notifications.
 
-StreamCore does not host or provide any media. Add-ons are separate community projects.
-Use only content you have the legal right to stream or download.
+StreamCore does not host or provide any media. Use only content you have the
+legal right to stream or download.
 
 ## Features
 
-- OLED dark Compose UI with Home, Search, Library, Extensions, and Settings tabs.
-- CloudStream-style repositories: `repo.json` with `pluginLists`, and `plugins.json` add-on lists.
-- JavaScript add-on runtime with `httpGet`, `httpPost`, and `jsoupSelect` helpers.
-- Media3 ExoPlayer player with:
+- OLED dark Compose UI with a gold `#E5B94C` accent on an obsidian `#08090C` base.
+- Five tabs: **Home**, **Find**, **Live TV**, **Downloads**, and **Me**.
+- Providers for **AniFam** (anime), **Castle** (movies and series), and **Music**.
+- Media3 ExoPlayer player:
   - Adaptive HLS, DASH, and direct MP4 playback.
   - Custom request headers and referer per stream link.
   - `.srt`, `.vtt`, `.ass`, and `.ssa` subtitles with font size and color settings.
-  - Audio and subtitle track selection, playback speed `0.5x` to `2.0x`, and `Fit`/`Fill`/`Zoom` resize.
+  - Audio and subtitle track selection, playback speed, and `Fit`/`Fill`/`Zoom` resize.
   - Brightness and volume swipes, double-tap seek, lock mode, and auto-hiding controls.
   - Source switching that keeps the current timestamp.
   - Wait-history saving with resume below 90% watched and next/previous episode controls.
-- Offline downloads through Android `DownloadManager` in a foreground service.
-  Completed MP4 files appear under **Library -> Downloads** and play offline.
-- Room database for installed add-ons, watch history, and bookmarks.
-- DataStore settings for default quality, seek step, and subtitle style.
+  - Picture-in-picture and an expandable episode list.
+- Google Cast support through a foreground cast service.
+- Offline downloads (direct MP4 and HLS) with live progress. Completed files show
+  under **Downloads** and play offline.
+- Live TV player with a channel guide.
+- Music player with its own Home, Search, and Library views.
+- Room database for library data, watch history, and bookmarks.
+- DataStore settings for quality, seek step, subtitles, accent theme, and more.
+
+## StreamCore Account (Supabase Auth)
+
+StreamCore uses Supabase Auth with email and password.
+
+- On first launch, the app shows a **Sign In / Sign Up** screen with a
+  **Skip / Continue as Guest** option.
+- You can also sign in or sign up later from the **Me** tab.
+- The session is saved on the device. After sign-in, the **Me** tab shows your
+  display name and email.
+- Sign-up asks for a display name, email, and password. Errors appear in plain
+  text, for example when the email is already in use or the password is wrong.
+
+## 12-Hour Unlock Gate (Monetag)
+
+AniFam, Castle, and Music unlock through a sponsor page.
+
+- When the app needs an unlock, it opens the sponsor page in your browser for
+  **13 seconds**, then returns to StreamCore.
+- The dialog says:
+  "Unlock Castle & AniFam — Support StreamCore by staying on our sponsor's page
+  for at least 13 seconds in your browser to unlock 12 hours of unlimited
+  streaming & downloads!"
+- After the timer, you see "Thank you for supporting StreamCore" and get 12 hours
+  of access.
+- The sponsor link is a Monetag Direct Link. If the browser blocks pop-ups, open
+  the page in a normal browser tab.
+
+## New-Release Notifications
+
+- Notifications use the channel **StreamCore New Releases**, a gold accent, and
+  the StreamCore small icon. The large icon is the poster, or the StreamCore logo
+  when no poster is available.
+- Tap a notification to open the title's detail screen.
+- Turn release alerts on or off in **Me**. On Android 13 and newer, the app asks
+  for the notification permission the first time you turn alerts on.
+- A WorkManager job checks for new releases in the background. The app does not
+  use OneSignal or Firebase Cloud Messaging.
+
+## Updates
+
+- **Check for Updates** reads the latest release from
+  `https://api.github.com/repos/ialex4u/Streamcore/releases/latest`.
+- When a newer version exists, the app shows the release notes and offers the
+  APK asset or the releases page:
+  `https://github.com/ialex4u/Streamcore/releases`.
+- The app also checks for updates in the background and can show a release
+  notice.
+
+## App Icon
+
+The launcher icon is a custom adaptive icon: an obsidian background with a gold
+`SC` monogram and a play accent. A monochrome layer is included for themed icons
+on Android 13 and newer.
+
+## Configuration
+
+All keys and links are in one file:
+
+`app/src/main/java/com/streamcore/app/AppConfig.kt`
+
+It holds:
+
+- `SUPABASE_URL` and `SUPABASE_ANON_KEY` for Supabase Auth.
+- `SPONSOR_DIRECT_LINK_URL` for the Monetag Direct Link.
+- `SUPPORT_SECONDS` (13) for the sponsor timer.
+- `UPDATE_API_URL` and `RELEASES_URL` for update checks.
+
+Change these values there to rotate keys or links.
 
 ## Requirements
 
 - JDK 17
-- Android SDK Platform 34 and Build Tools 34.0.0
+- Android SDK Platform 36 and matching Build Tools
 - Gradle 8.10.2 (the wrapper is included)
 
-The app has `minSdk` 26 and `targetSdk` 34.
+The app has `minSdk` 26 and `targetSdk` 36.
 
 ## Build the APK with GitHub Actions
 
 1. Push this project to a GitHub repository on the `main` branch.
 2. Open the repository on GitHub and go to the **Actions** tab.
-3. Select **Build Debug and Release APKs** and click **Run workflow** (or just push a commit to `main`).
+3. Select **Build Debug and Release APKs** and click **Run workflow** (or push a
+   commit to `main`).
 4. Wait for the workflow to finish. It runs `./gradlew assembleDebug assembleRelease`.
 5. Download the `streamcore-debug-apk` artifact (`app-debug.apk`) or the
    `streamcore-release-apk` artifact (`app-release.apk`, minified with R8).
@@ -60,155 +135,43 @@ export ANDROID_HOME=/path/to/android-sdk
 The debug APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
 The minified release APK is written to `app/build/outputs/apk/release/app-release.apk`.
 
-## Host the Sample Community Repository
-
-The `sample-repo/` folder contains a ready-to-host repository with two add-ons:
-**Internet Archive** streams public-domain classic movies, cartoons, and sci-fi
-or horror films from `archive.org`. **Stream Hub** merges trending movies, popular
-series, Hindi and regional films, anime, and live TV into one native catalog and
-resolves streams without opening any website. No API key is needed.
-
-### 1. Replace the placeholders
-
-Every URL uses these placeholders:
-
-- `<YOUR_GITHUB_USER>`: your GitHub user name.
-- `<YOUR_REPO_NAME>`: the name of the repository that holds this project.
-
-Replace them in:
-
-- `sample-repo/repo.json`
-- `sample-repo/plugins.json`
-
-For example, if your user name is `example` and your repository is `streamcore`:
-
-```json
-{
-  "name": "StreamCore Community Hub",
-  "description": "Open-source public-domain media add-ons for StreamCore",
-  "manifestVersion": 1,
-  "pluginLists": [
-    "https://raw.githubusercontent.com/example/streamcore/main/sample-repo/plugins.json"
-  ]
-}
-```
-
-### 2. Push the files to GitHub
-
-Commit `sample-repo/` to the `main` branch. GitHub raw URLs work immediately
-after the push, so no extra hosting step is needed.
-
-You can also enable GitHub Pages for the repository and host the same files at
-`https://<YOUR_GITHUB_USER>.github.io/<YOUR_REPO_NAME>/sample-repo/repo.json`.
-Update the `pluginLists` URL in `repo.json` to the Pages URL if you prefer.
-
-### 3. Add the repository in StreamCore
-
-1. Open StreamCore and go to the **Extensions** tab.
-2. Paste your `repo.json` raw URL into **Add Repository**, for example:
-   `https://raw.githubusercontent.com/<YOUR_GITHUB_USER>/<YOUR_REPO_NAME>/main/sample-repo/repo.json`
-3. Tap **Add Repository**. StreamCore reads `repo.json`, loads `plugins.json`,
-   and shows the **Internet Archive** add-on under **Community Add-Ons**.
-4. Tap **Install**. StreamCore downloads and caches the add-on script.
-5. Go to **Home**. The add-on home page shows classic films and cartoons.
-   Tap a title, then tap an episode to play it.
-
-## Add Other Community Add-Ons
-
-StreamCore accepts standard CloudStream-style manifests.
-
-### `repo.json`
-
-```json
-{
-  "name": "My Repository",
-  "description": "What this repository contains",
-  "manifestVersion": 1,
-  "pluginLists": [
-    "https://example.com/plugins.json"
-  ]
-}
-```
-
-`pluginLists` entries can be absolute URLs or paths relative to `repo.json`.
-
-### `plugins.json`
-
-`plugins.json` can be a JSON array of add-ons, or an object with a `plugins`
-or `addons` array. Optional fields can be left out. Supported fields:
-
-- `id` or `internalName`: add-on identity. If both are missing, `scriptUrl` is used.
-- `name`: display name.
-- `version`: integer version.
-- `description`: short text shown in Extensions.
-- `authors`: array of strings, a single string, or a comma-separated string.
-- `tvTypes`: array of `Movie`, `TvSeries`, `Anime`, `Live`, `Documentary`.
-  Unknown types are ignored.
-- `iconUrl`, `language`, `baseUrl`: optional metadata.
-- `scriptUrl` or `url`: URL of the add-on JavaScript file.
-
-### Add-On JavaScript Contract
-
-An add-on script defines an `addon` object or global functions:
-
-```javascript
-const addon = {
-  getMainPage(addon) {},          // -> [{ title, items: [MediaItem] }]
-  search(addon, query) {},        // -> [MediaItem]
-  load(addon, url) {},            // -> MediaDetails
-  loadLinks(addon, episodeData) {}, // -> [StreamLink]
-};
-```
-
-Available helpers inside the script:
-
-- `httpGet(url, headers)` returns the response body as a string.
-- `httpPost(url, body, headers)` returns the response body as a string.
-- `jsoupSelect(html, cssQuery)` returns matched elements as a JSON string.
-
-Data shapes match `app/src/main/java/com/streamcore/app/engine/AddonModels.kt`.
-Each add-on call runs in an isolated WebView with a 30 second timeout.
-
-### Shortcodes, Nested Repositories, and Stremio Add-Ons
-
-**Add Repository** accepts a full URL or one of the built-in shortcodes:
-`phisherrepo`, `csx`, `cncverse`, `megarepo`, `yuzono`, and `salmanbappi`.
-Nested `pluginLists` are followed automatically, and CloudStream `.cs3` entries
-and Aniyomi extensions are labeled instead of failing silently.
-
-Any `manifest.json` URL (or `stremio://` link) is detected as a Stremio add-on
-and runs natively through its catalog, meta, and stream endpoints. The
-**Stremio Add-Ons** card has one-tap presets for Anime Kitsu, Cyberflix Catalog,
-MediaFusion, and Torrentio, plus a field for any custom manifest URL.
-
-## Downloads and Offline Playback
-
-- On the **Details** screen, tap **Download MP4** to save the first direct MP4
-  stream for the title.
-- In the **Player**, tap **Download** in the bottom control row. This button
-  appears only for direct MP4, M4V, or WebM links. HLS and DASH streams cannot
-  be saved with the system download manager.
-- Downloaded files live in the app's external Downloads folder and show under
-  **Library -> Downloads** with live progress.
-- Tap a completed download, or its play button, to play it offline.
-- Tap the trash icon to cancel or remove a download.
-
 ## Project Structure
 
 ```
 app/src/main/java/com/streamcore/app/
+  AppConfig.kt                Central keys, links, and timers
   StreamCoreApp.kt            Application setup and shared services
   MainActivity.kt             Single activity for Compose navigation
-  engine/                     Add-on models, runtime, repository manager
-  data/                       Room database, DataStore settings, downloads
-  ui/navigation/              Routes and bottom navigation
-  ui/player/                  ExoPlayer screen and player ViewModel
-  ui/screens/                 Home, Search, Library, Extensions, Settings, Details
+  cast/                       Google Cast foreground service
+  data/                       Auth, network, Room, DataStore, models, repositories
+  download/                   Direct and HLS download engines
+  music/                      Music data layer
+  worker/                     Release notifications and update checks
   ui/components/              Shared Compose components
+  ui/music/                   Music player screens
+  ui/player/                  ExoPlayer screen and player ViewModel
+  ui/screens/                 Home, Find, Live TV, Downloads, Me, Auth, Details
   ui/theme/                   OLED dark theme
-sample-repo/                  Ready-to-host sample repository
+  ui/viewmodel/               App view models
+  util/                       Notification helper and utilities
+sample-repo/                  Example files from an earlier version
 .github/workflows/            GitHub Actions APK build
 ```
+
+## Downloads and Offline Playback
+
+- On the **Details** screen, tap **Download** to save a stream for the title.
+- Downloads are saved in a `StreamCore` folder in the app's external Downloads
+  folder and show under **Downloads** with live progress.
+- Tap a completed download to play it offline.
+- Tap the trash icon to cancel or remove a download.
+- Files downloaded by older versions in an `AnyFilm` folder are not found.
+
+## Sample Files
+
+The `sample-repo/` folder holds example `repo.json`, `plugins.json`, and add-on
+scripts from an earlier version. The current AnyFilm-based engine does not load
+these add-ons.
 
 ## Notes
 
@@ -220,10 +183,8 @@ sample-repo/                  Ready-to-host sample repository
   user-installed proxy certificates are rejected.
 - The shared `OkHttpClient` uses Cloudflare DNS-over-HTTPS (`1.1.1.1` and
   `1.0.0.1` bootstrap) with a system-DNS fallback.
-- Built-in repository URLs, shortcodes, presets, and directory endpoints are
-  XOR-encoded in `SecurityVault.kt` and decoded only in memory.
-- Home and Search merge all enabled sources into unified categories, and the
-  player shows generic `Server 1`, `Server 2`, ... labels with automatic
-  fallback to the next server when one fails.
-- The sample Internet Archive add-on only uses public-domain collections on
-  `archive.org`.
+- Keys in `AppConfig.kt` are compiled into the APK. The Supabase key is a public
+  anon key, so protect your project with Supabase Row Level Security rules.
+- Do not commit personal access tokens or signing keys to this repository.
+- Legal: StreamCore does not host media. Keep the app and its add-ons within the
+  laws of your country.
