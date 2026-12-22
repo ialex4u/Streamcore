@@ -1,0 +1,50 @@
+StreamCore Attribution License
+
+Copyright (c) 2026 ialex4u (Syed Kazeem Uddin / StreamCore by ialex4u).
+All rights reserved.
+
+This license applies to the StreamCore Android app, its source code, and all
+other files in this repository (the "Software").
+
+1. PERMISSION
+
+You may view, use, copy, modify, build, and build upon the Software. You may
+fork the repository and create derivative works. You may distribute the
+Software and your derivatives, in source or binary form.
+
+2. ATTRIBUTION (REQUIRED)
+
+Any person, fork, or derivative project that uses, distributes, or references
+the Software or the app MUST clearly credit and mention:
+
+    ialex4u (Syed Kazeem Uddin / StreamCore by ialex4u)
+
+The credit must be clear and easy to see. Examples of where to put it:
+
+- In the app, for example on the About screen, splash screen, or settings.
+- In the README, documentation, or website of the fork or derivative.
+- In release notes, store listings, videos, or posts that share the app.
+- In the source files that you changed, as a comment or header.
+
+You may not remove, hide, or change the credit. You may not claim that you
+created the original StreamCore app or code.
+
+3. LICENSE NOTICE
+
+You must include a copy of this license in every copy or derivative of the
+Software that you distribute.
+
+4. LIMITS
+
+This license does not give you the right to use the StreamCore name or logo
+to suggest that the original author endorses your fork or product, except for
+the credit required in section 2.
+
+5. NO WARRANTY
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHOR OR COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER
+LIABILITY ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE
+OR OTHER DEALINGS IN THE SOFTWARE.
